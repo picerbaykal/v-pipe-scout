@@ -87,6 +87,9 @@ CSS = """
    the overview cell while the status line above it stays on one line */
 .vt .ovw .ovb .shr { white-space:normal; }
 .vt .ovb .shr { display:block; font-size:11.5px; color:#6b7280; font-weight:400; }
+/* the panel row's second line: which cities, confirmed or not (2026-11-10) */
+.vt .ovb .ovn { display:block; font-size:11.5px; color:#374151; white-space:normal; }
+.vt .ovb .ovn.nc { color:#6b7280; }
 .vt td.ov .shr { display:block; font-size:11.5px; color:#6b7280; font-weight:400; }
 .vt .nny { display:inline-block; border:1px dashed #9ca3af; border-radius:6px; padding:0 6px;
   font-size:11.5px; color:#4b5563; }
@@ -1611,10 +1614,20 @@ def _panel_overview(per_city, cities, wk=None, trial=None, stats=None):
     # and its descendants not in the panel
     tip += shr_tip
     # "seen in k of n (GR thin)" + confirmed or not (2026-10-28): the same
-    # kind of answer as a found row's, so "In panel" doesn't read as a verdict
+    # kind of answer as a found row's, so "In panel" doesn't read as a verdict.
+    # Two lines (2026-11-10): the cities and "not confirmed" on the second, so
+    # the column never cuts them off ("seen in 3 of 6 (GR thin, GE, ZH) · not
+    # confirmed" did), and a lineage seen but not confirmed gets an open dot
+    # and a grey name -- green was reading as a yes for NB.1.8.1.
+    confirmed = note.strip(" ·") == "confirmed"
+    second = " · ".join(x for x in (where.strip(" ()"), note.strip(" ·")) if x)
+    line2 = (f"<span class='ovn{'' if confirmed else ' nc'}'>{second}</span>" if second else "")
+    dot, name_col, kind = ((GREEN, "#15803d", "filled") if seen and confirmed else
+                           (GREEN, "#374151", "ring") if seen else
+                           ("#d1d5db", "#6b7280", "filled"))
     return (_ovw(_ovb(f"<b style='color:#1f2328'>In panel</b> · seen in {len(seen)} of "
-                      f"{len(meas)}{where}{note}{shr}"), _weeks_strip(wk)),
-            tip, GREEN if seen else "#d1d5db", "#15803d" if seen else "#6b7280", "filled")
+                      f"{len(meas)}{line2}{shr}"), _weeks_strip(wk)),
+            tip, dot, name_col, kind)
 
 
 def _absent_line(chk):
@@ -2925,9 +2938,12 @@ _LEGEND_ROWS = (
         _ld("border:2px solid #d1d5db", "<b>Fading</b> · last confirmed … · no coocs here "
             "since then — going away, or too little of it reaches these samples: compare the "
             "clinical rows in the details · <b>Earlier only</b> · last seen …"),
-        _ld(f"background:{GREEN}", "<b>In panel</b> · seen in k of n cities · confirmed or not: "
+        _ld(f"background:{GREEN}", "<b>In panel</b> · seen in k of n cities · confirmed: "
             "seen = this lineage <b>or its children not in the panel</b>; a found child takes its "
             "share out once added"),
+        _ld(f"border:2px solid {GREEN}", "<b>In panel</b> · seen in k of n cities, "
+            "<b>not confirmed</b>: coocs in some cities, but not in 2 well-covered cities over "
+            "2 weeks — information only, not a yes"),
         _ld(f"background:{AMBER}", "<b>In panel</b> · not seen in any city"),
         _ld(f"background:{GREY}", "<b>In panel</b> · can't be checked: no mutation or pair of its own"),
         _ld("border:2px solid #d1d5db", "<b>Covered</b> by X: its own mutations are on the reads "
