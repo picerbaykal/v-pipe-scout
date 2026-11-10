@@ -427,6 +427,21 @@ CHECK_DEFAULTS = {
                              #     lineage that carries it: XFZ carries LP.8's
                              #     1954A; RV.1.3's 15982A at 52 % on one Zürich
                              #     sample while its 4444A was at 1 %)
+    "pair_needs_markers": True,  # a sample's pairs count only when its own
+                             #   markers back them that day: 2 or more measured ->
+                             #   at least min_present present (2026-11-10). Off
+                             #   until bench_scorecard shows the Adds keep. Why:
+                             #   pairs sit on 1-2 amplicons; a lineage consistent
+                             #   there can be absent everywhere else. NB.1.8.1,
+                             #   Zürich 15 Oct: 1 of 3 markers present, its clade
+                             #   mutations ~0 % city-wide (8390G 16 of 269,226).
+                             #   Presence, not absence, decides: PJ.2.1, Zürich
+                             #   3 Oct, read 4 present : 14 absent (few molecules
+                             #   per amplicon) and is real -- 4 present, kept.
+                             #   On 10 Nov: bench_scorecard, 3 windows, every
+                             #   find and confirmation unchanged, 0 false alarms
+                             #   confirmed; ST.1 GE lost 13 Sep, PJ.2.1 ZH lost
+                             #   none of its 5. Turned on.
     "calendar_samples": 12,  # Evidence squares shown per row (UI only)
     "cap_reads": 1000,       # a sample counts at most this many reads per marker
                              #   (2026-10-13): in low-virus samples a few amplicons
@@ -783,7 +798,8 @@ def accumulate_check_stats(rows: List[dict],
 def pair_evidence(per_date: Dict[str, Dict[str, List[float]]],
                   quality: Optional[Dict[str, dict]] = None,
                   cfg: Optional[dict] = None,
-                  common: Optional[Set[str]] = None) -> Optional[dict]:
+                  common: Optional[Set[str]] = None,
+                  exclude: Optional[Set[str]] = None) -> Optional[dict]:
     """Specific co-occurrences seen in one city (2026-10-26, step 3): the
     pairs accumulate_check_stats counted ("a+b" keys), grouped into fragments:
     seen pairs with a gap of at most check.stretch_span bases, chained, could
@@ -815,7 +831,13 @@ def pair_evidence(per_date: Dict[str, Dict[str, List[float]]],
                       true = neither mutation is in `common`
     common (2026-10-26): mutations carried by more than check.pair_common pango
     lineages; a positive sample needs at least one cooc without them. None:
-    no such test (no pango data)."""
+    no such test (no pango data).
+    exclude (2026-11-10, check.pair_needs_markers): dates whose pairs would
+    count but whose own markers don't back them -- 2 or more measured that
+    day, fewer than check.min_present present. Not positive; listed under
+    "uncorroborated" so the details can say why. NB.1.8.1, Zürich 15 Oct:
+    15939C+15960T at 31 % with 1 of 3 measured markers present (29164C, in
+    its own backbone pair); PJ.2.1, Zürich 3 Oct, 4 present, stays."""
     from process.sample_qc import well_covered
     c = _check_cfg(cfg)
     span = int(c.get("stretch_span", 400))
@@ -876,6 +898,8 @@ def pair_evidence(per_date: Dict[str, Dict[str, List[float]]],
 
     positive, measured, per_out, seen_pairs = [], [], {}, []
     per_all = {}           # every pair seen on a positive date (2026-10-27, the details' table)
+    skip = {str(x)[:10] for x in (exclude or ())}
+    uncorroborated = []
     for d in sorted(per_date or {}):
         cells = per_date[d] or {}
         seen, any_meas = [], False
@@ -900,6 +924,9 @@ def pair_evidence(per_date: Dict[str, Dict[str, List[float]]],
             measured.append(d)
         groups = _fragments(seen)
         if len(groups) >= 2 and any(v[3] for g in groups for _k, v in g):
+            if str(d)[:10] in skip:
+                uncorroborated.append(d)
+                continue
             positive.append(d)
             seen_pairs += seen
             # the best-read pair of each fragment
@@ -910,7 +937,8 @@ def pair_evidence(per_date: Dict[str, Dict[str, List[float]]],
     return {"positive": positive,
             "positive_well": [d for d in positive if well_covered(q.get(d))],
             "n_stretches": len(_fragments(seen_pairs)), "measured": measured,
-            "per_date": per_out, "per_date_all": per_all}
+            "per_date": per_out, "per_date_all": per_all,
+            "uncorroborated": uncorroborated}
 
 
 def _accumulate_pairs(rows: List[dict], pos_set: Set[int], pairs: Dict[str, List[str]],

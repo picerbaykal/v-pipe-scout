@@ -84,3 +84,20 @@ def test_results_saved_before_still_read_as_linked(monkeypatch):
     monkeypatch.setattr(amplicons, "get_inserts", lambda *a, **k: [])
     old = {DAY: {"1000A+1010C": [500, 500, 500, 500], "5000T+5010A": [500, 500, 500, 500]}}
     assert pair_evidence(old, {DAY: WELL})["positive"] == [DAY]
+
+
+# ── pair_needs_markers (2026-11-10): excluded dates are not positive ───────
+
+def test_excluded_date_is_not_positive_and_is_listed(monkeypatch):
+    monkeypatch.setattr(amplicons, "get_inserts", lambda *a, **k: [])
+    pd = {DAY: {"1000A+1010C": [500, 500, 500, 500], "5000T+5010A": [500, 500, 500, 500]}}
+    r = pair_evidence(pd, {DAY: WELL}, exclude={DAY})
+    assert r["positive"] == [] and r["uncorroborated"] == [DAY]
+
+
+def test_other_dates_are_untouched(monkeypatch):
+    monkeypatch.setattr(amplicons, "get_inserts", lambda *a, **k: [])
+    cells = {"1000A+1010C": [500, 500, 500, 500], "5000T+5010A": [500, 500, 500, 500]}
+    r = pair_evidence({DAY: cells, "2026-10-15": cells},
+                      {DAY: WELL, "2026-10-15": WELL}, exclude={DAY})
+    assert r["positive"] == ["2026-10-15"] and r["uncorroborated"] == [DAY]

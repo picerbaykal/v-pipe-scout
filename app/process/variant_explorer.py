@@ -304,6 +304,7 @@ def check_in_data(markers: List[str], per_date: Dict[str, Dict[str, list]],
     depth_all = ({str(d)[:10]: float((v or {}).get("median", 0) or 0)
                   for d, v in quality.items()} if quality else None)
     c_day = dict(c, cap_reads=0)                 # capped below, link kept whole
+    day_votes = {}                               # date -> (present, measured), for pair_needs_markers
     for d in sorted(set(dates or []) | set(per_date or {})):
         cells = (per_date or {}).get(d, {})
         cap = sample_cap(c, depth_all, d)
@@ -316,6 +317,7 @@ def check_in_data(markers: List[str], per_date: Dict[str, Dict[str, list]],
         day = {m: [cells[m][0] * k[m], cells[m][1] * k[m], link[m][0], link[m][1]]
                for m in k}
         r = check_verdicts(markers, {d: day}, c_day, no_link, own=own)
+        day_votes[str(d)[:10]] = (r["n_present"], r["n_measured"])
         if r["n_measured"] < need:
             mark = "present" if r["verdict"] == "present" else "thin"
         else:
@@ -356,7 +358,13 @@ def check_in_data(markers: List[str], per_date: Dict[str, Dict[str, list]],
     # sample make the city "seen" even when most single markers read 0 %. They
     # only add: a city the markers call seen stays seen (until the scorecard).
     from process.cooc import pair_evidence
-    pev = pair_evidence(pd_all, quality, c, common=common_mutations(c.get("pair_common", 2000)))
+    # pair_needs_markers (2026-11-10): a sample's pairs count only when its own
+    # markers back them -- 2 or more measured -> at least min_present present
+    uncorr = ({d for d, (p_, m_) in day_votes.items()
+               if m_ >= 2 and p_ < int(c.get("min_present", 2))}
+              if c.get("pair_needs_markers") else set())
+    pev = pair_evidence(pd_all, quality, c, common=common_mutations(c.get("pair_common", 2000)),
+                        exclude=uncorr)
     state_markers = state
     if pev and pev["positive"] and state != "present":
         state = "present"
