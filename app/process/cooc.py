@@ -843,7 +843,7 @@ def pair_evidence(per_date: Dict[str, Dict[str, List[float]]],
     span = int(c.get("stretch_span", 400))
     # a stretch is an amplicon when the BED is readable (2026-11-10);
     # check.stretch_span is the fallback
-    from process.amplicons import amplicon_of_pair, get_inserts
+    from process.amplicons import get_inserts
     _amps = get_inserts()
     keys = sorted({k for cells in (per_date or {}).values() for k in (cells or {}) if "+" in k},
                   key=lambda k: (int(_SUB_RE.match(k.split("+")[0]).group(1))
@@ -863,7 +863,8 @@ def pair_evidence(per_date: Dict[str, Dict[str, List[float]]],
 
         With the amplicon inserts a group IS an amplicon (2026-11-10): a read
         comes off one, so every pair inside one could share a read and no pair
-        across two ever can. Read span is 330 median / ~390 max against a
+        across two ever can. A pair inside the overlap of two inserts belongs
+        to either (2026-11-18, below). Read span is 330 median / ~390 max against a
         ~345-base insert, so the whole insert is reachable. TA.1's
         23,148-23,604 spans amplicons 75 and 76 and was one stretch under the
         distance rule, which no read can produce.
@@ -872,19 +873,35 @@ def pair_evidence(per_date: Dict[str, Dict[str, List[float]]],
         fragment, not two; 2026-10-26)."""
         items = sorted(pairs, key=lambda kv: _pos(kv[0]))
         if _amps:
-            by_amp, loose = {}, []
+            # 2026-11-18: the FEWEST amplicons that can have produced the seen
+            # pairs. Neighbouring inserts overlap (75 and 76 by 194 bases, 87
+            # of 95 by 20 or more), and a pair inside an overlap is on the
+            # reads of both. Until now it went to the lower amplicon, so the
+            # reads of ONE amplicon could count as two stretches: 23300+23400
+            # (overlap of 75 and 76) -> "75", 23400+23550 -> "76", both read
+            # from amplicon 76 alone. Each pair now names every insert that
+            # holds it; amplicons are picked left to right so that each pair
+            # has one of its own (holders are neighbours, so this is the
+            # minimum), and a pair joins the group of a picked amplicon.
+            order = sorted(_amps, key=lambda a: (a[1], a[2]))
+            held, loose = [], []
             for k, val in items:
                 lo, hi = _pos(k)
-                amp = amplicon_of_pair(lo, hi, _amps)
-                if amp is None:
+                hs = [i for i, (_n, st, en) in enumerate(order) if st <= lo and hi <= en]
+                if hs:
+                    held.append((k, val, hs))
+                else:
                     # the BED cannot place it: its own group, counted once
                     # and never merged with anything
                     loose.append((k, val))
-                else:
-                    by_amp.setdefault(amp, []).append((k, val))
-            return ([by_amp[a] for a in sorted(
-                        by_amp, key=lambda n: min(_pos(k)[0] for k, _v in by_amp[n]))]
-                    + [[p] for p in loose])
+            picked = []
+            for k, val, hs in sorted(held, key=lambda t: (max(t[2]), min(t[2]))):
+                if not any(i in picked for i in hs):
+                    picked.append(max(hs))
+            by_amp = {}
+            for k, val, hs in held:
+                by_amp.setdefault(min(i for i in hs if i in picked), []).append((k, val))
+            return [by_amp[i] for i in sorted(by_amp)] + [[p] for p in loose]
         groups, last_end = [], None
         for k, val in items:
             lo, hi = _pos(k)
