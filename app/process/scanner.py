@@ -25,6 +25,7 @@ Called by the worker Celery task (run_cooc_scanner_lapis) — pure computation.
 """
 
 import logging
+import math
 import re
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -270,6 +271,15 @@ class _Tree:
         no parent chain) and convergent lineages that share the fingerprint
         but sit outside the main clade don't drag the label up to the root.
         Returns the tightest (deepest) clade covering the bulk of candidates.
+
+        2026-11-18: the count is rounded UP. int() rounded it down, so 2 of 4,
+        3 of 6 and 4 of 8 candidates passed "60 %" with 50 %; two unrelated
+        clades could then both qualify and the name depended on the order of
+        a set (A.1 in four runs of six, B.2 in two). Zürich, 18 Sep - 18 Oct:
+        22865T+22883A (30,978 reads), carried by SB.1.1, SB.1.1.1, ST.1 and
+        SW.1, was named SB.1.1 on 2 of 4; it is XFG.6, which holds all four.
+        Above 50 % two clades of the same depth cannot both qualify; the name
+        still breaks any tie, never the order.
         """
         if not nodes:
             return None
@@ -278,11 +288,11 @@ class _Tree:
         for n in nodes:
             for anc in self.ancestors(n):
                 cover[anc] = cover.get(anc, 0) + 1
-        threshold = max(2, int(len(nodes) * min_fraction))
+        threshold = max(2, math.ceil(len(nodes) * min_fraction - 1e-9))
         qualifying = [a for a, c in cover.items() if c >= threshold]
         if not qualifying:
             return None
-        return max(qualifying, key=self.depth)
+        return max(qualifying, key=lambda a: (self.depth(a), a))
 
 
 def _assign(
@@ -323,8 +333,26 @@ def _assign(
             return candidates[0], "clade", candidates
         clade = tree.dominant_clade(candidates)
         if clade is None:
-            # no common ancestor (recombinants) → label by tightest name
-            clade = sorted(candidates, key=lambda x: (len(x), x))[0]
+            # no common ancestor (recombinants have no parent in the tree).
+            # Named after a candidate only when every other one lies in its
+            # family or under a recombinant made from it (XFG with XFV, XHA:
+            # relatives, option C); else unresolved. Until 2026-11-18 the
+            # shortest name, then the alphabet, decided: XAA for {XAA, XBB,
+            # XFG}, and XFG was right for XFG + XFV + XHA only by its spelling.
+            rc = _rc(tree, all_sigs)
+
+            def _covers(c):
+                fam, root = tree.family(c), tree.rec_root(c)
+                # rc.available: without alias_key.json every recombinant
+                # would count as made from c, so nothing is named this way
+                return all(o in fam or (rc.available and tree.rec_root(o)
+                                        and tree.rec_root(o) != root
+                                        and rc.made_from(tree.rec_root(o), c))
+                           for o in candidates)
+            own = sorted(c for c in candidates if _covers(c))
+            if len(own) != 1:
+                return None, "unresolved", candidates
+            clade = own[0]
         return clade, "clade", candidates
 
     # Many candidates (> 15) → only meaningful if they collapse to a
