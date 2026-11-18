@@ -50,10 +50,11 @@ check:
                         #   400,000 reads at one marker, counts as 20 reads)
 
 # ── Sample quality: coverage of each sample (process.sample_qc) ────────────
-# Read at 119 positions (one every 250 bases) by the panel check (worker:
-# changing the positions needs a re-run; the thresholds apply in the UI).
+# Read at 96 positions, one per ArticV5.4.2 amplicon (process.sample_qc.PROBES;
+# 2026-11-18, until then 119 positions, one every 250 bases) by the panel check
+# (worker: changing the positions needs a re-run; the thresholds apply in the UI).
 quality:
-  min_median_depth: 20  # well covered: median depth over the 119 positions >= this
+  min_median_depth: 20  # well covered: median depth over the 96 amplicons >= this
   min_share_100x: 0.4   #   ... and >= this share of them with >= 100 reads
 
 # ── Scanner: names co-occurrence signal the panel doesn't explain ──────────
