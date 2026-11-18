@@ -307,6 +307,20 @@ def check_in_data(markers: List[str], per_date: Dict[str, Dict[str, list]],
     day_votes = {}                               # date -> (present, measured), for pair_needs_markers
     for d in sorted(set(dates or []) | set(per_date or {})):
         cells = (per_date or {}).get(d, {})
+        # pair_needs_markers judges the day on its RAW marker reads, the reads
+        # the pairs themselves are counted on (2026-11-18). Until then it used
+        # the counted reads below: under a median depth of 10 the cap
+        # (cov_factor x median) is under min_cov, every marker read "uncovered",
+        # the day never got a vote, and the pairs of a thin sample could not be
+        # overruled (3 markers on 5,000 reads each, 1 present and 2 at 0 %:
+        # uncorroborated at median depth 50, positive at median depth 2). From
+        # a median depth of 10 the two counts measure the same markers at the
+        # same shares, so nothing changes there.
+        raw_day = {m: [x[0], x[1], link[m][0], link[m][1]]
+                   for m, x in cells.items() if m in link and x and x[0]}
+        if any(v[0] >= c["min_cov"] for v in raw_day.values()):
+            rr = check_verdicts(markers, {d: raw_day}, c_day, no_link, own=own)
+            day_votes[str(d)[:10]] = (rr["n_present"], rr["n_measured"])
         cap = sample_cap(c, depth_all, d)
         k = {m: (cap / x[0] if cap and x[0] > cap else 1.0)
              for m, x in cells.items() if m in link and x and x[0]}
@@ -317,7 +331,6 @@ def check_in_data(markers: List[str], per_date: Dict[str, Dict[str, list]],
         day = {m: [cells[m][0] * k[m], cells[m][1] * k[m], link[m][0], link[m][1]]
                for m in k}
         r = check_verdicts(markers, {d: day}, c_day, no_link, own=own)
-        day_votes[str(d)[:10]] = (r["n_present"], r["n_measured"])
         if r["n_measured"] < need:
             mark = "present" if r["verdict"] == "present" else "thin"
         else:
@@ -360,6 +373,7 @@ def check_in_data(markers: List[str], per_date: Dict[str, Dict[str, list]],
     from process.cooc import pair_evidence
     # pair_needs_markers (2026-11-10): a sample's pairs count only when its own
     # markers back them -- 2 or more measured -> at least min_present present
+    # (on the day's raw reads, thin samples included: 2026-11-18)
     uncorr = ({d for d, (p_, m_) in day_votes.items()
                if m_ >= 2 and p_ < int(c.get("min_present", 2))}
               if c.get("pair_needs_markers") else set())
