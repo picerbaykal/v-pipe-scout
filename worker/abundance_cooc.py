@@ -101,6 +101,7 @@ def run_deconv_lapis(
         regressor: str = "robust",
         regressor_params: dict = None,
         deconv_params: dict = None,
+        round_sig: int = None,
         progress_callback=None,
 ) -> Dict:
     """
@@ -122,6 +123,14 @@ def run_deconv_lapis(
         regressor: Regressor type, default "robust".
         regressor_params: Regressor parameters.
         deconv_params: Deconvolution parameters.
+        round_sig: Significant figures LolliPop rounds "proportion" (and the
+            two band columns) to; 0 = do not round. None keeps LolliPop's own
+            default, which is 4 since v0.6.0 (2026-11-04, claude/deconv-seed).
+            CovvFit passes 0: it works out "other" as 1 - the sum of the
+            panel's shares, and on a sample the panel explains entirely the
+            four-figure values can add up to 1.000119 (Laupen, 28 May), so
+            "other" came out negative and covvfit stopped with "Negative value
+            encountered" (2026-11-19). The page keeps the rounded output.
 
     Returns:
         dict: Parsed deconvolved.json — same shape as devconvolve().
@@ -245,8 +254,10 @@ def run_deconv_lapis(
             "-c", str(variants_config_fp),
             "--deconv-config", str(deconv_config_fp),
             "--seed", "42",
-            str(tallymut_fp),
         ]
+        if round_sig is not None:
+            run_command += ["--round-sig", str(int(round_sig))]
+        run_command.append(str(tallymut_fp))
 
         try:
             result = subprocess.run(

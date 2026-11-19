@@ -37,6 +37,11 @@ logger = logging.getLogger(__name__)
 # LolliPop without smoothing: a Gaussian kernel this narrow (in days) gives the
 # other sampling dates ~0 weight, so each date is estimated on its own.
 NO_SMOOTHING_BANDWIDTH = 0.1
+# LolliPop rounds its shares to 4 significant figures since v0.6.0 (4 Nov 2026).
+# covvfit works out "other" as 1 - their sum and refuses a negative value, and
+# on a sample the panel explains entirely the rounded shares can add up to a
+# hair over 1. 0 = do not round (2026-11-19).
+ROUND_SIG = 0
 # covvfit's own name for 1 - (sum of the listed variants)
 OTHER = "other"
 
@@ -80,6 +85,53 @@ def pairwise_rows(csv_text: str) -> List[dict]:
     return out
 
 
+# Safety net. The shares are now read unrounded (ROUND_SIG 0), so they add up
+# to at most 1 and nothing below should fire; it stays because LolliPop rounded
+# them before 19 Nov 2026 and a later version could again, and because adding
+# floats in another order can still land a hair over 1. covvfit stops on any
+# share below 0, including its own "other" = 1 - the sum. Up to this much is
+# rounding and is corrected; more is a real problem and is reported.
+SHARE_TOLERANCE = 1e-3
+
+
+def clean_shares(df: pd.DataFrame, tol: float = SHARE_TOLERANCE):
+    """(table for covvfit, number of samples corrected). Per sample (location,
+    date): a share in [-tol, 0) becomes 0; shares adding up to (1, 1 + tol]
+    are scaled to add up to 1 (just under it, so covvfit's own 1 - sum can't
+    round below 0). A share under -tol, or a sum over 1 + tol, raises with the
+    location, date and value."""
+    df = df.copy()
+    low = df[df["proportion"] < -tol]
+    if len(low):
+        r = low.iloc[0]
+        raise RuntimeError(f"deconvolution gave a negative share: {r['variant']} in {r['location']} "
+                           f"on {r['date']} = {r['proportion']:.6f} ({len(low)} such value(s))")
+    neg = df["proportion"] < 0
+    fixed = set(map(tuple, df.loc[neg, ["location", "date"]].values.tolist()))
+    df.loc[neg, "proportion"] = 0.0
+    tot = df.groupby(["location", "date"])["proportion"].transform("sum")
+    high = df[tot > 1 + tol]
+    if len(high):
+        r, t = high.iloc[0], float(tot[high.index[0]])
+        raise RuntimeError(f"deconvolved shares add up to {t:.6f} in {r['location']} on {r['date']} "
+                           f"(more than 1 + {tol:g}): not rounding")
+    # "over" from just under 1: covvfit adds the shares up itself, in its own
+    # order, and a sum of exactly 1 here can be 1.0000000000000002 there
+    over = tot > 1 - 1e-9
+    fixed |= set(map(tuple, df.loc[over, ["location", "date"]].values.tolist()))
+    df.loc[over, "proportion"] = df.loc[over, "proportion"] / tot[over] * (1 - 1e-9)
+    return df, len(fixed)
+
+
+def error_lines(text: str, n: int = 3) -> List[str]:
+    """The last lines of covvfit's output that say something: it prints its
+    arguments in a box before the error itself, and the page showed the box
+    (2026-11-19: "'XFG' ]" instead of "ValueError: Negative value ...")."""
+    lines = [l.strip() for l in (text or "").strip().splitlines() if l.strip()]
+    plain = [l for l in lines if l[0] not in "│╭╰┃┏┗─━"]
+    return (plain or lines)[-n:]
+
+
 # A location's deconvolution without smoothing is kept this long (seconds) in
 # the cache, so re-running CovvFit with other settings or locations doesn't
 # fetch it from LAPIS again (2026-10-09: ~40 s per location over 180 days).
@@ -88,8 +140,10 @@ CACHE_SECONDS = 3600
 
 def cache_key(location: str, start_date: datetime, end_date: datetime,
               variants: List[str]) -> str:
+    # ROUND_SIG is part of the key: a deconvolution cached before 2026-11-19
+    # holds shares rounded to 4 figures, the ones covvfit stopped on
     return (f"covvfit:deconv:{location}:{start_date.date()}:{end_date.date()}:"
-            f"{','.join(sorted(variants))}:{NO_SMOOTHING_BANDWIDTH}")
+            f"{','.join(sorted(variants))}:{NO_SMOOTHING_BANDWIDTH}:r{ROUND_SIG}")
 
 
 def run_covvfit_lapis(locations: List[str], start_date: datetime, end_date: datetime,
@@ -112,7 +166,8 @@ def run_covvfit_lapis(locations: List[str], start_date: datetime, end_date: date
 
         def deconvolve(loc, d0, d1, vs):
             return run_deconv_lapis(location=loc, start_date=d0, end_date=d1, variants=vs,
-                                    bootstraps=0, bandwidth=NO_SMOOTHING_BANDWIDTH)
+                                    bootstraps=0, bandwidth=NO_SMOOTHING_BANDWIDTH,
+                                    round_sig=ROUND_SIG)
     n = len(locations)
 
     def _p(step, msg, frac=None):
@@ -154,7 +209,10 @@ def run_covvfit_lapis(locations: List[str], start_date: datetime, end_date: date
         raise RuntimeError("No deconvolved samples in any location"
                            + (f" ({'; '.join(f'{k}: {v}' for k, v in skipped.items())})"
                               if skipped else ""))
-    df = pd.DataFrame(rows)
+    df, n_fixed = clean_shares(pd.DataFrame(rows))
+    if n_fixed:
+        logger.info(f"[covvfit] {n_fixed} sample(s) with shares a hair under 0 or over 1 in total: "
+                    f"corrected (within {SHARE_TOLERANCE:g})")
     used_vars = [v for v in variants if v in set(df["variant"])]
     used_locs = [l for l in locations if l in set(df["location"])]
     logger.info(f"[covvfit] input: {len(df)} rows, {len(used_locs)} location(s), "
@@ -183,8 +241,8 @@ def run_covvfit_lapis(locations: List[str], start_date: datetime, end_date: date
             subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            text=True)
         except subprocess.CalledProcessError as e:
-            tail = (e.stderr or e.stdout or "").strip().splitlines()[-5:]
-            logger.error(f"[covvfit] failed: {e}\n" + "\n".join(tail))
+            tail = error_lines(e.stderr or e.stdout or "")
+            logger.error(f"[covvfit] failed: {e}\n" + (e.stderr or e.stdout or "")[-3000:])
             raise RuntimeError("covvfit failed: " + (" | ".join(tail) or str(e))) from e
 
         _p(3, "Reading covvfit results...")
@@ -194,7 +252,8 @@ def run_covvfit_lapis(locations: List[str], start_date: datetime, end_date: date
         result = {"figure_png": base64.b64encode(png.read_bytes()).decode("ascii"),
                   "n_rows": int(len(df)), "locations": used_locs, "variants": used_vars,
                   "date_min": d_min, "date_max": d_max, "horizon": int(horizon),
-                  "skipped": skipped, "from_cache": from_cache}
+                  "skipped": skipped, "from_cache": from_cache,
+                  "corrected_samples": int(n_fixed)}
         pdf = out / "figure.pdf"
         if pdf.exists():
             result["figure_pdf"] = base64.b64encode(pdf.read_bytes()).decode("ascii")
