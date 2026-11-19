@@ -1781,42 +1781,7 @@ def app():
                 st.rerun()
 
             # ── Progress header ───────────────────────────────────────────────
-            _cooc_res2 = st.session_state.get("acooc_cooc_results", {})
-            _scan_res2 = st.session_state.get("acooc_scanner_results", {})
-            _scan_tasks2 = st.session_state.get("acooc_scanner_tasks", {})
-
-            def _city_status(loc):
-                """Return (pct, status_label, step_states) for a city."""
-                _deconv_done = loc in st.session_state.get("location_results", {})
-                _cooc_done = loc in _cooc_res2
-                _scan_done = loc in _scan_res2
-                _scan_running = (loc in _scan_tasks2 and
-                    celery_app.AsyncResult(_scan_tasks2[loc]).state in ("PENDING","STARTED","RETRY"))
-                _deconv_running = (loc in location_tasks and
-                    celery_app.AsyncResult(location_tasks[loc]).state in ("PENDING","STARTED","RETRY"))
-                _cooc_running = (loc in st.session_state.get("acooc_cooc_tasks",{}) and
-                    celery_app.AsyncResult(st.session_state["acooc_cooc_tasks"][loc]).state in ("PENDING","STARTED","RETRY"))
-                _pct = None
-                if _cooc_done:
-                    _m = sum(_cooc_res2[loc].get("matched_counts",[]))
-                    _u = sum(_cooc_res2[loc].get("unexplained_counts",[]))
-                    _t = _m + _u
-                    _pct = int(_m/_t*100) if _t>0 else 0
-                _n_miss = len(_scan_res2.get(loc,{}).get("resolved_clade",[])) if _scan_done else 0
-                return _pct, _n_miss, _scan_done, _scan_running, _deconv_done, _cooc_done, _deconv_running, _cooc_running
-
-            def _tid_running(tid):
-                return bool(tid) and celery_app.AsyncResult(tid).state in ("PENDING","STARTED","RETRY")
-
-            def _dot_color(done, running):
-                return "#3B6D11" if done else ("#93C5FD" if running else "#E5E3DC")
-
-            # counts for the three stages
             _lr = st.session_state.get("location_results", {})
-            _n_deconv = sum(1 for l in location_names if l in _lr)
-            _n_cooc = sum(1 for l in location_names if l in _cooc_res2)
-            _n_scan = sum(1 for l in location_names if l in _scan_res2)
-            _n_tot = len(location_names)
 
             def _deconv_download():
                 """Zip of the deconvolution CSVs (were in the progress header)."""
@@ -2236,29 +2201,39 @@ def app():
                       return f"{_x.day} {_x.strftime('%b')}"
                   except Exception:
                       return d
-              # the graph needs only phase 1 (completeness); the deep scan colours
-              # its red band in when it arrives
+              # the graph needs only phase 1 (completeness)
               _graph_locs = [l for l in location_names if _cr_all.get(l) is not None]
               if _graph_locs and _active_section == "Panel check":
-                  st.markdown("#### Is your panel good enough for deconvolution?")
-                  st.caption("Share of each city's reads your panel variants explain. "
-                             "Mostly green = the deconvolution can split the signal "
-                             "between them.")
+                  st.markdown("#### Panel check: step 1 of 2")
+                  # 2026-11-19: says what the graph counts and what it cannot show. Until
+                  # then: "Is your panel good enough for deconvolution? Mostly green =
+                  # the deconvolution can split the signal", which the graph cannot tell
+                  # (PJ.2.1, Lugano, 11 Oct: 0.1 % here, 284,064 evidence reads in the
+                  # deep scan).
+                  st.markdown(
+                      "**Step 1 · now, before the deep scan (seconds).** This graph reads only "
+                      "the positions where your panel's lineages have a mutation, and counts "
+                      "only reads carrying 2 or more of those mutations.  \n"
+                      "Green: all of a read's mutations fit one panel lineage · light green: "
+                      "one change away from a panel lineage (hover for which); a band that "
+                      "grows over the weeks is a sublineage spreading · grey: fits no panel "
+                      "lineage.")
+                  st.markdown(
+                      "**How to read it.** A lot of grey: the panel is clearly off, and the "
+                      "deep scan will take longer. Mostly green: no alarm at these positions, "
+                      "but not proof that the panel is complete. A lineage that shares these "
+                      "mutations with a panel lineage, or has its own at other positions, "
+                      "stays green.")
+                  st.markdown(
+                      "**Step 2 · after the deep scan (minutes).** The deep scan also reads the "
+                      "positions where the data shows a mutation and names what is outside "
+                      "your panel: see **Lineages**.")
                   if _until_short:
                       st.caption("📅 Data until " + " · ".join(
                           f"{l.split('(')[0].strip()} {_dshort(d)}"
                           for l, d in sorted(_until_short.items()))
                           + f" — the window runs to {_dshort(_win_end)}; later dates have "
                           "no samples yet.")
-                  st.caption("How much of each city's reads the lineages in the panel "
-                             "explain (green) vs the rest. Light green = a panel lineage "
-                             "with one change (hover for which); a band that grows over the "
-                             "weeks is a sublineage of a panel lineage spreading · grey = not "
-                             "explained (too broad to name, new combinations, errors).")
-                  st.caption("This graph reads the panel's own positions only. A new lineage "
-                             "whose mutations lie elsewhere cannot appear here however common "
-                             "it is — the deep scan reads those positions, and its findings are "
-                             "in the Lineages tree.")
                   # One shared legend ABOVE the grid; every plot has
                   # show_legend=False and the same fixed height, so all plot areas
                   # are identical. (Previously the legend went on the first plot
@@ -2319,17 +2294,37 @@ def app():
                                   "running</span>")
                       st.markdown(f"<div style='font-size:12px;font-weight:600;'>"
                                   f"{_lc}{_du}</div>", unsafe_allow_html=True)
+                      # 2026-11-19: thin samples (process.sample_qc.well_covered, the
+                      # tree's rule) are left out and named. Until then the only gate
+                      # was graph.min_reads, so a sample with a few deep amplicons was
+                      # drawn like a well-covered one.
+                      _rws = None
                       if _use_deep and _deep_rows.get(_lc):
-                          _render_composition({}, {}, key=_lc + "-deep", show_legend=False,
-                                              rows=_deep_rows[_lc])
+                          _rws, _rkey = list(_deep_rows[_lc]), _lc + "-deep"
                       elif _use_deep:
                           st.caption("No deep scan for this city yet.")
                       elif _cr_all.get(_lc) is not None:
-                          _render_composition(_cr_all[_lc], _sr_all.get(_lc) or {}, key=_lc,
-                                              show_legend=False,
-                                              panel_union=_panel_union)
+                          from process.completeness_composition import compute_completeness_composition
+                          _rws = compute_completeness_composition(
+                              _cr_all[_lc], _sr_all.get(_lc) or {}, panel_union=_panel_union)
+                          _rkey = _lc
                       else:
                           st.caption("\u23f3 computing\u2026")
+                      if _rws is not None:
+                          from process.sample_qc import well_covered as _wc_g
+                          _sq_g = (_cr_all.get(_lc) or {}).get("sample_qc") or {}
+                          _thin_g = {str(_d)[:10] for _d, _q in _sq_g.items() if _wc_g(_q) is False}
+                          _out_g = sorted(str(_r["date"])[:10] for _r in _rws
+                                          if str(_r["date"])[:10] in _thin_g)
+                          _rws = [_r for _r in _rws if str(_r["date"])[:10] not in _thin_g]
+                          if _out_g and not _rws:
+                              st.caption(f"Nothing drawn: all {len(_out_g)} samples with enough "
+                                         "reads are thin (" + ", ".join(_dshort(_d) for _d in _out_g) + ").")
+                          else:
+                              _render_composition({}, {}, key=_rkey, show_legend=False, rows=_rws)
+                              if _out_g:
+                                  st.caption(f"{len(_out_g)} thin sample{'s' if len(_out_g) > 1 else ''} "
+                                             "left out: " + ", ".join(_dshort(_d) for _d in _out_g))
                   if len(_grid_locs) == 1:
                       _one_city(_grid_locs[0])
                   else:
@@ -2338,8 +2333,8 @@ def app():
                           for _j, _lc in enumerate(_grid_locs[_i:_i+2]):
                               with _cols[_j]:
                                   _one_city(_lc)
-                  st.caption("Grey = reads your panel doesn't explain. Red appears after "
-                             "the deep scan (Lineages tab).")
+                  st.caption("Thin samples are judged as in the Lineages tree: median depth "
+                             "and share of amplicons with 100 reads or more.")
                   _n1, _n2, _n3 = st.columns(3)
                   with _n1:
                       if st.button("Go to deconvolution →", key="acooc_go_deconv",
