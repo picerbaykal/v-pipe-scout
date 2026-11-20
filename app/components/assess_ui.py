@@ -66,16 +66,38 @@ def _pos(m):
     return int(d) if d else 0
 
 
-def split_blocks(blocks):
+def pairs_from(pv) -> set:
+    """The specific pairs of one lineage ("22865T+22883A": two of its mutations
+    that only its family has together) from a check result of any kind
+    ({markers, pairs, per_date}): its "pairs" list, else the pair cells of its
+    counts. Pure."""
+    pv = pv or {}
+    out = {str(k) for k in (pv.get("pairs") or []) if "+" in str(k)}
+    if not out:
+        for cells in (pv.get("per_date") or {}).values():
+            out |= {str(k) for k in (cells or {}) if "+" in str(k)}
+    return out
+
+
+def split_blocks(blocks, pairs=None, member=""):
     """(regions to show, regions held back) for the heatmaps (2026-11-20).
 
     The deep scan hands over one block per sublineage it saw, so the same
     region comes many times and most hold no mutation of the lineage's own
     (PJ.2.1, Lugano: 23 regions, 14 of them 22,775-23,075 "shared only").
-    Shown: the regions with a mutation of its own (★), the ones the assessment
-    rests on; a region whose mutations are all inside another shown region is
-    dropped. Held back, behind a switch: the regions with shared mutations
-    only, without repeats. Both in genome order. Pure."""
+    Shown: the regions the assessment rests on, which are
+      - a region with a mutation of its own (a ★ marker), and
+      - a region holding both mutations of one of its specific pairs: neither
+        is a ★ alone, but together only its family has them (`pairs`, from
+        its check). A pair no block holds gets a region of its own.
+    A region whose mutations are all inside another shown region is dropped.
+    Held back, behind a switch: the other regions, without repeats. Both in
+    genome order. Pure."""
+    pairs = [tuple(p.split("+")) for p in (pairs or ())]
+
+    def has_pair(ms):
+        return any(all(m in ms for m in p) for p in pairs)
+
     def uniq(bs):
         keep = []
         for b in sorted(bs, key=lambda b: -len(b.get("discriminating") or [])):
@@ -83,12 +105,29 @@ def split_blocks(blocks):
             if ms and not any(ms <= set(k.get("discriminating") or []) for k in keep):
                 keep.append(b)
         return sorted(keep, key=lambda b: min(_pos(m) for m in b["discriminating"]))
-    star = [b for b in (blocks or []) if any((b.get("mut_star") or {}).values())]
-    rest = [b for b in (blocks or []) if not any((b.get("mut_star") or {}).values())]
-    return uniq(star), uniq(rest)
+
+    blocks = list(blocks or [])
+    used = [b for b in blocks if any((b.get("mut_star") or {}).values())
+            or has_pair(set(b.get("discriminating") or []))]
+    rest = [b for b in blocks if not any(b is u for u in used)]
+    # pairs no block holds (a lineage the scan did not report has ★ regions only)
+    loose = sorted({m for p in pairs for m in p
+                    if not any(all(x in set(b.get("discriminating") or []) for x in p) for b in used)},
+                   key=_pos)
+    group = []
+    for m in loose + [None]:
+        if m is not None and (not group or _pos(m) - _pos(group[0]) <= 400):
+            group.append(m)
+            continue
+        if group and has_pair(set(group)):
+            used.append({"member": member or "specific pair", "discriminating": group, "reads": 0,
+                         "mut_star": {x: False for x in group}})
+        group = [m] if m is not None else []
+    return uniq(used), uniq(rest)
 
 
-def _signal(name, blocks, ev, client, cities, start_date, end_date, default_city, key_prefix):
+def _signal(name, blocks, ev, client, cities, start_date, end_date, default_city, key_prefix,
+            pairs=None):
     """The heatmaps of one lineage or pattern in one city."""
     if not (cities and start_date and end_date and client):
         st.caption("Select cities and dates on the left to see its signal.")
@@ -99,19 +138,23 @@ def _signal(name, blocks, ev, client, cities, start_date, end_date, default_city
     if not b_all:
         st.caption(f"{name} has no ★ marker: nothing specific to show.")
         return
-    # the regions with a mutation of its own; the rest behind a switch
-    b, held = split_blocks(b_all)
-    n_drop = len(b_all) - len(b) - len(held)
+    # the regions the assessment rests on; the rest behind a switch
+    b, held = split_blocks(b_all, pairs, name)
+    n_drop = max(0, len(b_all) - len(b) - len(held))
+    st.caption("Shown: the regions the assessment uses, those with a ★ mutation of its own or "
+               "with one of its specific pairs (two mutations only its family has together)."
+               + ("" if pairs else " Its specific pairs are not known yet: they are once it "
+                  "has been checked (part 1), so only ★ regions are listed."))
     if held:
-        if st.toggle(f"Also show {len(held)} region{'s' if len(held) != 1 else ''} with shared "
-                     "mutations only (none of its own)", value=not b,
+        if st.toggle(f"Also show {len(held)} other region{'s' if len(held) != 1 else ''} "
+                     "(shared mutations only, not used in the assessment)", value=not b,
                      key=f"{key_prefix}_shared"):
             b = b + held
     if n_drop > 0:
         st.caption(f"{n_drop} repeated region{'s' if n_drop != 1 else ''} left out "
                    "(the same mutations, seen through another sublineage).")
     if not b:
-        st.caption(f"{name} has no region with a mutation of its own here.")
+        st.caption(f"{name} has no region the assessment uses here.")
         return
     from components.scanner_heatmap import render_clade_heatmap
     dr = (date.fromisoformat(str(start_date)[:10]), date.fromisoformat(str(end_date)[:10]))
@@ -119,16 +162,18 @@ def _signal(name, blocks, ev, client, cities, start_date, end_date, default_city
                "frequent each mutation is. Each region loads when you switch it on. This shows; "
                "it does not count.")
     render_clade_heatmap(clade_node=name, shared_mutations=[], member_blocks=b,
-                         client=client, location=city, date_range=dr, evidence_days=ev(city))
+                         client=client, location=city, date_range=dr, evidence_days=ev(city),
+                         pairs=sorted(pairs or ()))
 
 
 def render_assess(pango_loader, client=None, panel=None, cities=None, start_date=None,
                   end_date=None, celery_app=None, quality=None, clinical=None,
                   pango_parent=None, scanner_results=None, default_city=None,
-                  scanning=False, key_prefix="acooc_assess"):
+                  scanning=False, key_prefix="acooc_assess", pairs_of=None):
     """cities, start_date, end_date: the run's (or, before a run, the left
     side's). quality: {city: sample_qc} of the run. scanner_results: the deep
-    scan's, {} while it runs."""
+    scan's, {} while it runs. pairs_of(lineage) -> its specific pairs from the
+    page's results (tree rows), or None."""
     st.markdown("#### Assess one lineage")
     st.caption("One lineage, everything the page knows about it: is it in your cities' data, "
                "how its signal looks week by week, and what the Pango tree says. Works for a "
@@ -200,10 +245,17 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
                        pango_parent=pango_parent)
 
     st.markdown("##### 2 · Its signal per week")
+    pairs = set()
+    try:
+        pairs |= set(pairs_of(pick) or ()) if pairs_of else set()
+    except Exception:
+        pass
+    for _r in ((st.session_state.get(f"{key_prefix}_check") or {}).get("raw") or {}).values():
+        pairs |= pairs_from(_r)
     _signal(pick,
             lambda c: (blocks_by.get(c) or {}).get(pick) or marker_blocks(pick, pango_loader, panel),
             lambda c: (days_by.get(c) or {}).get(pick),
-            client, cities, start_date, end_date, default_city, key_prefix)
+            client, cities, start_date, end_date, default_city, key_prefix, pairs=pairs)
 
     st.markdown("##### 3 · What the tree says")
     _facts(r, pango_loader)

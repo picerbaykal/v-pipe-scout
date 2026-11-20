@@ -2794,6 +2794,22 @@ def app():
                     st.caption("Next · step 4: click a lineage's name to assess it — is it "
                                "really there, its signal per week, what the tree says.")
 
+            def _assess_pairs(_v):
+                """a lineage's specific pairs from the results the tree uses (deep
+                scan, cross-check, panel check), for the heatmaps of step 4"""
+                from components.assess_ui import pairs_from as _pf
+                _out = set()
+                _ss = st.session_state
+                for _l in location_names:
+                    _sr = (_ss.get("acooc_scanner_results") or {}).get(_l) or {}
+                    for _pv in (((_sr.get("findings_check") or {}).get("per_variant") or {}).get(_v),
+                                ((((_ss.get("acooc_xcheck_results") or {}).get(_l) or {})
+                                  .get("per_variant") or {}).get(_v)),
+                                ((((_ss.get("acooc_cooc_results") or {}).get(_l) or {})
+                                  .get("panel_check") or {}).get(_v))):
+                        _out |= _pf(_pv)
+                return _out
+
             if _active_section == "Assess":
               # ── one lineage (2026-11-20): Check in data, its signal per week,
               #    what the tree says. The run's cities, window and panel, so the
@@ -2818,6 +2834,7 @@ def app():
                                    st.session_state.get("acooc_scanner_results", {}) or {}),
                   default_city=st.session_state.get("acooc_tree_city"),
                   scanning=_scan_outstanding,
+                  pairs_of=_assess_pairs,
               )
 
 

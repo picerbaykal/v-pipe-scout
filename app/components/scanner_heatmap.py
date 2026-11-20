@@ -162,9 +162,10 @@ def _star_info(member_blocks):
     return is_star, n_outside
 
 
-def _hap_positions(blk_muts: List[str], is_star, n_outside):
-    """Choose <= _MAX_POS positions for a block: all ★ positions, then fill with
-    the shared mutations carried by the fewest lineages outside the family.
+def _hap_positions(blk_muts: List[str], is_star, n_outside, must=()):
+    """Choose <= _MAX_POS positions for a block: all ★ positions and the
+    positions of its specific pairs (`must`, 2026-11-20), then fill with the
+    shared mutations carried by the fewest lineages outside the family.
     Returns (positions, mut_base{pos->alt}, star_pos set)."""
     pos_alt, star_pos = {}, set()
     for m in blk_muts:
@@ -176,8 +177,9 @@ def _hap_positions(blk_muts: List[str], is_star, n_outside):
     if len(all_pos) <= _MAX_POS:
         keep = all_pos
     else:
-        stars = sorted(star_pos)[:_MAX_POS]
-        back = sorted((p for p in all_pos if p not in star_pos),
+        need = [p for p in sorted({_pos(m) for m in must}) if p in pos_alt and p not in star_pos]
+        stars = (sorted(star_pos) + need)[:_MAX_POS]
+        back = sorted((p for p in all_pos if p not in set(stars)),
                       key=lambda p: n_outside(f"{p}{pos_alt[p]}") or 10**9)
         keep = sorted(stars + back[:max(0, _MAX_POS - len(stars))])
     return keep, {p: pos_alt[p] for p in keep}, {p for p in keep if p in star_pos}
@@ -341,9 +343,38 @@ def _esc(t):
     return _h.escape(str(t), quote=True)
 
 
+def _amplicons(muts) -> str:
+    """'amplicon 75' / 'amplicon 75/76' (inside the overlap of two) /
+    'amplicons 75, 76' (no single one holds all the positions) / '' without
+    the BED (2026-11-20: the labels said "region" only)."""
+    try:
+        from process.amplicons import get_inserts
+        ins = get_inserts() or []
+    except Exception:
+        ins = []
+    ps = [_pos(m) for m in muts]
+    if not ins or not ps:
+        return ""
+    num = lambda n: (_re.search(r"(\d+)$", str(n)) or [None, str(n)])[1]      # noqa: E731
+    lo, hi = min(ps), max(ps)
+    both = [num(n) for n, a, b in ins if a <= lo and hi <= b]
+    if both:
+        return "amplicon " + "/".join(both)
+    some = [num(n) for n, a, b in ins if any(a <= p <= b for p in ps)]
+    return ("amplicons " + ", ".join(some)) if some else ""
+
+
 def _region_title(muts):
     ps = [_pos(m) for m in muts]
-    return f"region {min(ps):,}–{max(ps):,}"
+    amp = _amplicons(muts)
+    span = f"{min(ps):,}" if min(ps) == max(ps) else f"{min(ps):,}–{max(ps):,}"
+    return (amp + " · " if amp else "region ") + span
+
+
+def _pairs_in(muts, pairs):
+    """the specific pairs ("a+b") whose two mutations are both in `muts`"""
+    ms = set(muts)
+    return sorted(p for p in (pairs or ()) if all(m in ms for m in str(p).split("+")))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -404,29 +435,36 @@ def _cooc_table(positions, mut_base, star_pos, dates, per_date, covered, finding
 
 
 def _render_haplotype_blocks(clade_node, star_blocks, is_star, n_outside, client,
-                             location, date_range, evidence_days=None):
-    """Co-occurrence: one table per genome region with a ★ marker, folded."""
+                             location, date_range, evidence_days=None, pairs=None):
+    """Co-occurrence: one table per amplicon region with a ★ marker or one of
+    the lineage's specific pairs (2026-11-20), folded."""
     ev_weeks = {_week(d) for d in (evidence_days or [])}
     blocks = []
     for b in star_blocks:
-        positions, mut_base, star_pos = _hap_positions(list(b.get("discriminating", [])),
-                                                       is_star, n_outside)
+        _bm = list(b.get("discriminating", []))
+        positions, mut_base, star_pos = _hap_positions(
+            _bm, is_star, n_outside,
+            must=[m for p in _pairs_in(_bm, pairs) for m in str(p).split("+")])
         if len(positions) >= 2:
             blocks.append((positions, mut_base, star_pos))
     if not blocks:
-        st.caption("No group of ★ positions that one read can cover.")
+        st.caption("No group of its positions that one read can cover.")
         return
     blocks.sort(key=lambda x: x[0][0])
     is_bb, _n_bb = _backbone()
     st.markdown(_CSS + "<div style='font-size:13.5px;font-weight:600;margin-top:8px'>"
                 "Co-occurrence</div><div class='hmnote'>the base combinations on reads covering "
-                "all positions of a region · cell = share of those reads, per week · ● = the "
+                "all positions of an amplicon region · cell = share of those reads, per week · ● = the "
                 "scanner counted a day of evidence that week</div>", unsafe_allow_html=True)
     _legend()
     for i, (positions, mut_base, star_pos) in enumerate(blocks):
         muts = [f"{p}{mut_base[p]}" for p in positions]
+        _pp = _pairs_in(muts, pairs)
         label = (_region_title(muts) + " · "
                  + " + ".join(f"{m}{'★' if _pos(m) in star_pos else ''}" for m in muts)
+                 + (f" · specific pair{'s' if len(_pp) > 1 else ''}: "
+                    + ", ".join(x.replace("+", " + ") for x in _pp[:2])
+                    + (" …" if len(_pp) > 2 else "") if _pp else "")
                  + (" · with a backbone mutation"
                     if any(is_bb(m) and _pos(m) not in star_pos for m in muts) else ""))
         # a switch, not an expander: Streamlit runs a closed expander's code,
@@ -451,7 +489,7 @@ def _render_haplotype_blocks(clade_node, star_blocks, is_star, n_outside, client
 # ─────────────────────────────────────────────────────────────────────────────
 def _render_per_mutation_blocks(clade_node, shared_mutations, member_blocks,
                                 client, location, date_range,
-                                max_muts_per_block=25):
+                                max_muts_per_block=25, pairs=None):
     _is_star, _n_out = _star_info(member_blocks)
     groups = []
     for b in member_blocks or []:
@@ -479,10 +517,12 @@ def _render_per_mutation_blocks(clade_node, shared_mutations, member_blocks,
         rest = sorted((m for m in g if not _is_star(m)), key=_pos)
         ordered = (stars + rest)[:max_muts_per_block]
         if len(g) == 1:
-            label = f"region {_pos(g[0]):,} · {g[0]}{' ★' if stars else ''}"
+            label = f"{_region_title(g)} · {g[0]}{' ★' if stars else ''}"
         else:
             label = (_region_title(g) + f" · {len(g)} mutations, "
-                     + (f"{len(stars)} own ★" if stars else "none its own — shared only")
+                     + (f"{len(stars)} own ★" if stars
+                        else "no ★, but its specific pair " + _pairs_in(g, pairs)[0].replace("+", " + ")
+                        if _pairs_in(g, pairs) else "none its own — shared only")
                      + (" · with a backbone mutation"
                         if any(is_bb(m) and not _is_star(m) for m in g) else ""))
         if not st.toggle(label, key=f"hmm_{clade_node}_{location}_{i}", value=False):
@@ -539,10 +579,15 @@ def render_clade_heatmap(
     max_muts_per_block: int = 25,
     reads_threshold: int = 0,
     evidence_days=None,
+    pairs=None,
 ) -> None:
     """Signal over time for a lineage or pattern in one city (2026-10-02):
     co-occurrence tables and mutation tables, one per genome region, per
-    week, all folded. evidence_days: the scanner's counted days (● marks)."""
+    week, all folded. evidence_days: the scanner's counted days (● marks).
+    pairs: the lineage's specific pairs ("a+b": two mutations only its family
+    has together, neither a ★ alone). A region holding one gets a
+    co-occurrence table too (2026-11-20; until then only regions with a ★
+    did, though the tree counts these pairs)."""
     _is_star, _n_out = _star_info(member_blocks)
     # what the main page counts, said once (2026-10-28)
     st.markdown("<div style='font-size:12.5px;color:#4b5563;margin:2px 0 6px'>Counted on the "
@@ -551,11 +596,14 @@ def render_clade_heatmap(
                 "mutation's share — even 100 % in a week — is shown here, not counted.</div>",
                 unsafe_allow_html=True)
     _star_blocks = [b for b in member_blocks
-                    if any(_is_star(m) for m in b.get("discriminating", []))]
+                    if any(_is_star(m) for m in b.get("discriminating", []))
+                    or _pairs_in(b.get("discriminating", []), pairs)]
     if not _star_blocks:
-        st.caption("No ★ marker: no combination specific to this finding — see the mutations.")
+        st.caption("No ★ marker and no specific pair: no combination specific to this "
+                   "finding — see the mutations.")
     else:
         _render_haplotype_blocks(clade_node, _star_blocks, _is_star, _n_out, client,
-                                 location, date_range, evidence_days)
+                                 location, date_range, evidence_days, pairs=pairs)
     _render_per_mutation_blocks(clade_node, shared_mutations, member_blocks, client,
-                                location, date_range, max_muts_per_block=max_muts_per_block)
+                                location, date_range, max_muts_per_block=max_muts_per_block,
+                                pairs=pairs)
