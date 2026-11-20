@@ -428,7 +428,10 @@ def _render_section_tabs(marks: dict) -> str:
         for snm in xs:
             with btn_cols[ci]:
                 active = st.session_state["acooc_section"] == snm
-                if st.button(_SECTION_LABEL.get(snm, snm) + marks.get(snm, ""),
+                # a tab with two tasks brings its whole label ("label:<tab>"),
+                # one mark per task
+                if st.button(marks.get("label:" + snm)
+                             or _SECTION_LABEL.get(snm, snm) + marks.get(snm, ""),
                              key=f"acooc_sec_{snm}",
                              use_container_width=True,
                              type="primary" if active else "secondary"):
@@ -1094,7 +1097,8 @@ def app():
             # look-up works without a run (★ markers and relatives come from
             # the pango tree; "Check in data" needs a run's cities); the
             # other tabs say what fills them.
-            _sec0 = _render_section_tabs({"Deconvolution": " ○", "Lineages": " ○"})
+            _sec0 = _render_section_tabs({"label:Deconvolution": "LolliPop ○ · CovvFit ○",
+                                          "Lineages": " ○"})
             st.markdown("<hr style='margin:2px 0 10px;opacity:.12;'>", unsafe_allow_html=True)
             if _sec0 == "Investigate a variant":
                 # no run needed (2026-10-27): the sidebar's cities, dates and
@@ -1953,10 +1957,11 @@ def app():
                 if any(st.session_state.get(_sg[1]) for _sg in stages):
                     return " ✓"
                 return " ○"
-            # the abundance tab also waits for the panel check (2026-11-20: its
-            # summary sits on that tab)
-            _MARK = {"Deconvolution": _mark(_cooc_outstanding or _deconv_outstanding
-                                            or _covvfit_outstanding, _RUN_STAGES[0:2]),
+            # the abundance tab holds two tasks: one mark each (2026-11-20; one
+            # mark for both showed ✓ after LolliPop with CovvFit not run)
+            _MARK = {"label:Deconvolution":
+                         "LolliPop" + _mark(_deconv_outstanding, _RUN_STAGES[1:2])
+                         + " · CovvFit" + _mark(_covvfit_outstanding, _RUN_STAGES[4:5]),
                      "Lineages": _mark(_scan_outstanding, _RUN_STAGES[2:4])}
             _render_section_tabs(_MARK)
             _active_section = st.session_state["acooc_section"]
