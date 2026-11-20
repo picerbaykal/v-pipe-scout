@@ -219,88 +219,6 @@ def cached_fetch_locations() -> list:
     return wiseLoculus.fetch_locations()
 
 
-def _render_composition(cooc_result: dict, scanner_result: dict, key: str = "",
-                        show_legend: bool = True, panel_union=None, rows=None) -> None:
-    """Normalized (0-100%) per-date composition: explained / + 1 change /
-    addable / not attributed (2026-10-06: no novel band — see
-    process.completeness_composition). Green height = completeness; other bands = what the gap is made of.
-    Empty/low-read dates dropped. Built from existing outputs — scanner untouched."""
-    if rows is None:
-        try:
-            from process.completeness_composition import compute_completeness_composition
-        except Exception:
-            return
-        rows = compute_completeness_composition(cooc_result, scanner_result or {},
-                                                panel_union=panel_union)
-    if not rows:
-        st.caption("Not enough co-occurrence reads to show composition.")
-        return
-    import plotly.graph_objects as go
-    dates = [r["date"] for r in rows]
-    # 2026-11-05: no red "new lineage" band any more. It could only ever hold
-    # the sliver of a finding whose mutations fall on a PANEL position, so its
-    # height was an accident of which lineage it was: PJ.2.1 read 0.1 % in
-    # Lugano on 11 Oct while the deep scan had 284,064 evidence reads for it
-    # the same day. Those reads are gap reads, so they go back into grey; the
-    # tree is where the deep scan's findings are counted.
-    layers = [
-        # the tree's colours and words (2026-10-20): green as in the Lineages
-        # tree (was #0F6E56); grey stays "not explained" — it holds everything
-        # else (too broad to name, new combinations, errors), not the tree's
-        # unassigned patterns, which sit at positions this graph doesn't read
-        ("explained by the panel", "explained_pct", "#16a34a", "rgba(22,163,74,0.85)"),
-        ("panel ± 1 change", "near_pct", "#4ade80", "rgba(134,239,172,0.85)"),
-        ("not explained", "noise_rest_pct", "#9ca3af", "rgba(156,163,175,0.40)"),
-    ]
-    for _r in rows:
-        _r["noise_rest_pct"] = _r.get("noise_pct", 0) + _r.get("addable_pct", 0)
-    fig = go.Figure()
-    _near_txt = ["<br>".join(f"{_l} ({_n:,} reads)" for _l, _n in r.get("near_top", []))
-                 for r in rows]
-    # what each date rests on (2026-10-09): 1,000 reads and 500,000 look alike
-    _tot = [int(r.get("total", 0) or 0) for r in rows]
-    for name, _fld, line_c, fill_c in layers:
-        _is_near = _fld == "near_pct"
-        # no edge lines (2026-10-09): a band at 0 % still drew its 0.5 px edge
-        # on top of the green, a hairline of red / grey where there was none
-        fig.add_trace(go.Scatter(
-            x=dates, y=[r.get(_fld, 0) for r in rows], name=name, mode="lines",
-            stackgroup="one", line=dict(width=0, color=line_c), fillcolor=fill_c,
-            customdata=[[t, n] for t, n in zip(_tot, _near_txt)],
-            hovertemplate=("%{x|%Y-%m-%d}<br>" + name + " %{y:.1%} of %{customdata[0]:,} reads"
-                           + ("<br>%{customdata[1]}" if _is_near else "")
-                           + "<extra></extra>")))
-    # the axis ends at the last sample, which gets its own tick (2026-10-09:
-    # ticks every two weeks stopped at e.g. 23 Aug with data until 4 Sep)
-    try:
-        import pandas as _pd
-        _dt = sorted(_pd.to_datetime(dates))
-        _span = (_dt[-1] - _dt[0]).days or 1
-        # ticks evenly spaced in TIME (not by sample count), then the last
-        # sample itself; a tick closer than ~1/8 of the span to it is dropped
-        _step = max(7, round(_span / 5 / 7) * 7)
-        _ticks = list(_pd.date_range(_dt[0], _dt[-1], freq=f"{_step}D"))
-        _ticks = [t for t in _ticks if (_dt[-1] - t).days >= _span / 8] + [_dt[-1]]
-        # a little room on the right, so the last label isn't cut off
-        _pad = _pd.Timedelta(days=max(1, round(_span * 0.03)))
-        fig.update_xaxes(range=[_dt[0] - _pad, _dt[-1] + _pad], tickmode="array",
-                         tickvals=_ticks,
-                         ticktext=[f"{d.day} {d.strftime('%b')}" for d in _ticks])
-    except Exception:
-        pass
-    fig.update_layout(
-        height=234, margin=dict(t=18, b=26, l=46, r=12),
-        template="plotly_white",
-        legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0),
-        showlegend=show_legend,
-    )
-    fig.update_yaxes(
-        range=[0, 1], autorange=False, fixedrange=True,
-        tickmode="array", tickvals=[0, 0.25, 0.5, 0.75, 1.0],
-        ticktext=["0%", "25%", "50%", "75%", "100%"], title="share")
-    st.plotly_chart(fig, use_container_width=True, key=f"comp_stack_{key}")
-
-
 def _step_label(n: int, label: str, done: bool = False, active: bool = False) -> None:
     """Render a numbered step header in the left column."""
     if done:
@@ -466,15 +384,20 @@ def _panel_diff(used, now) -> str:
                     + [f"− {v}" for v in sorted(used - now)])
 
 
-# Result tabs, grouped in the order results arrive (2026-10-08): panel and
-# abundance (is the panel good enough for a deconvolution? then the
-# deconvolution), the deep scan (lineages), and the look-ups (signal over
-# time, investigate a variant; moved 2026-10-09: neither needs the deep scan).
-_SECTION_GROUPS = [("Panel and abundance", ["Panel check", "Deconvolution"]),
-                   ("Deep scan", ["Lineages"]),
+# Result tabs follow the loop (2026-11-20): step 1 is the left side (panel,
+# cities, dates); 2 abundance (LolliPop, CovvFit), with the panel in the data
+# in words; 3 candidates (deep scan and tree); 4 assess one lineage. The tabs
+# keep their keys ("Deconvolution", "Lineages") so the session state and the
+# run stages stay as they were; _SECTION_LABEL is what the button says.
+# Until then: "Panel check" first, with the stacked "explained by the panel"
+# graph (removed: see process/panel_summary.py), and a "How to read this page"
+# button (removed: each step now ends with what to do next).
+_SECTION_GROUPS = [("Step 2 · Abundance", ["Deconvolution"]),
+                   ("Step 3 · Candidates", ["Lineages"]),
                    # per-lineage tools: they work without the deep scan and use
                    # it when it's there (Signal over time needs a run's cities)
-                   ("Look-up", ["Signal over time", "Investigate a variant"])]
+                   ("Step 4 · Assess one lineage", ["Signal over time", "Investigate a variant"])]
+_SECTION_LABEL = {"Deconvolution": "LolliPop and CovvFit", "Lineages": "Deep scan and tree"}
 
 
 def _render_section_tabs(marks: dict) -> str:
@@ -485,13 +408,12 @@ def _render_section_tabs(marks: dict) -> str:
     too (2026-10-09), so the page looks the same before and after."""
     _all = [x for _, xs in _SECTION_GROUPS for x in xs]
     if st.session_state.get("acooc_section") not in _all:
-        st.session_state["acooc_section"] = "Panel check"
+        st.session_state["acooc_section"] = "Deconvolution"
     spec = []
     for gi, (_, xs) in enumerate(_SECTION_GROUPS):
         if gi:
             spec.append(0.06)                          # separator
         spec += [1.15 if x == "Investigate a variant" else 1 for x in xs]
-    spec += [0.06, 1.15]                           # ⓘ How to read this page
     sep = ("<div style='border-left:1px solid rgba(0,0,0,.18);height:{h}px;"
            "width:0;margin:0 auto;'></div>")
     lab_cols, btn_cols = st.columns(spec), st.columns(spec)
@@ -506,21 +428,13 @@ def _render_section_tabs(marks: dict) -> str:
         for snm in xs:
             with btn_cols[ci]:
                 active = st.session_state["acooc_section"] == snm
-                if st.button(snm + marks.get(snm, ""), key=f"acooc_sec_{snm}",
+                if st.button(_SECTION_LABEL.get(snm, snm) + marks.get(snm, ""),
+                             key=f"acooc_sec_{snm}",
                              use_container_width=True,
                              type="primary" if active else "secondary"):
                     st.session_state["acooc_section"] = snm
                     st.rerun()
             ci += 1
-    # "ⓘ How to read this page" (2026-10-13): colours, rules and thresholds,
-    # one click away from every tab
-    lab_cols[ci].markdown(sep.format(h=16), unsafe_allow_html=True)
-    btn_cols[ci].markdown(sep.format(h=38), unsafe_allow_html=True)
-    lab_cols[ci + 1].markdown("<div style='font-size:11px;color:#898781;'>Help</div>",
-                              unsafe_allow_html=True)
-    with btn_cols[ci + 1]:
-        from components.how_to_read import render_how_to_read
-        render_how_to_read()
     return st.session_state["acooc_section"]
 
 
@@ -837,7 +751,7 @@ def app():
         # ── Step 2: Variant tree ──────────────────────────────────────────────
         _step_label(2, "Variant tree", done=has_variants)
         st.caption("Your panel (structural). Per-city results are coloured on the "
-                   "tree in the Lineages tab.")
+                   "tree in step 3 (Candidates).")
         # structural tree only — always black, updates live with the selection
         # (no verdicts here, so it never flickers and needs no run).
         render_panel_tree(
@@ -1111,7 +1025,7 @@ def app():
             _ss["acooc_ran_panel"] = sorted(all_selected_variants)
             _ss["acooc_ran_locations"] = sorted(_locs)
             _ss.setdefault("acooc_phase_t0", {})["completeness"] = time.time()
-            _ss["acooc_section"] = "Panel check"
+            _ss["acooc_section"] = "Deconvolution"
             _ss["acooc_notice"] = ("Panel check running again with the panel "
                                    + _panel_diff(_old, all_selected_variants)
                                    + ("; the deconvolution follows when it is in" if
@@ -1146,7 +1060,7 @@ def app():
             st.session_state["acooc_deconv_panel"] = None
             st.session_state["acooc_want_scan"] = False
             st.session_state["acooc_stopped"] = False
-            st.session_state["acooc_section"] = "Panel check"
+            st.session_state["acooc_section"] = "Deconvolution"
             st.session_state["acooc_ran_panel"] = sorted(all_selected_variants)
             st.session_state["acooc_ran_locations"] = sorted(selected_locations)
             st.session_state["acooc_ran_dates"] = (start_date.isoformat(), end_date.isoformat())
@@ -1180,8 +1094,7 @@ def app():
             # look-up works without a run (★ markers and relatives come from
             # the pango tree; "Check in data" needs a run's cities); the
             # other tabs say what fills them.
-            _sec0 = _render_section_tabs({"Panel check": " ○", "Deconvolution": " ○",
-                                          "Lineages": " ○"})
+            _sec0 = _render_section_tabs({"Deconvolution": " ○", "Lineages": " ○"})
             st.markdown("<hr style='margin:2px 0 10px;opacity:.12;'>", unsafe_allow_html=True)
             if _sec0 == "Investigate a variant":
                 # no run needed (2026-10-27): the sidebar's cities, dates and
@@ -1206,12 +1119,11 @@ def app():
                     scanner_results={})
             else:
                 st.info({
-                    "Panel check": "Press ▶ Run (step 5 on the left) to check whether your "
-                                   "panel is good enough for a deconvolution.",
-                    "Deconvolution": "Available after ▶ Run: the variant shares over time, "
-                                     "then CovvFit's growth advantages.",
-                    "Lineages": "Available after ▶ Run: your panel variants with their ★ "
-                                "check, then the deep scan for what's outside your panel.",
+                    "Deconvolution": "Press ▶ Run (on the left). You then get, in this order: "
+                                     "your panel checked in the data, the variant shares "
+                                     "over time (LolliPop), and CovvFit's growth advantages.",
+                    "Lineages": "Available after ▶ Run: the deep scan for what is outside "
+                                "your panel, and the tree of every lineage per city.",
                 }[_sec0])
         else:
             # The run line (2026-10-09, replaces the "re-run needed" warnings):
@@ -2041,17 +1953,55 @@ def app():
                 if any(st.session_state.get(_sg[1]) for _sg in stages):
                     return " ✓"
                 return " ○"
-            _MARK = {"Panel check": _mark(_cooc_outstanding, _RUN_STAGES[0:1]),
-                     "Deconvolution": _mark(_deconv_outstanding or _covvfit_outstanding,
-                                            _RUN_STAGES[1:2]),
+            # the abundance tab also waits for the panel check (2026-11-20: its
+            # summary sits on that tab)
+            _MARK = {"Deconvolution": _mark(_cooc_outstanding or _deconv_outstanding
+                                            or _covvfit_outstanding, _RUN_STAGES[0:2]),
                      "Lineages": _mark(_scan_outstanding, _RUN_STAGES[2:4])}
             _render_section_tabs(_MARK)
             _active_section = st.session_state["acooc_section"]
             st.markdown("<hr style='margin:2px 0 10px;opacity:.12;'>", unsafe_allow_html=True)
 
             if _active_section == "Deconvolution":
-              st.markdown("#### Deconvolution")
-              st.caption("Variant shares over time per city, with LolliPop. "
+              st.markdown("#### Abundance")
+              # 2026-11-20: your panel in the data, in words, from the tree's own
+              # panel rows (process/panel_summary.py). LolliPop gives every panel
+              # lineage a share whether it is in the data or not, so this comes
+              # before the plots.
+              _crA = st.session_state.get("acooc_cooc_results", {}) or {}
+              _locsA = [_l for _l in location_names if _crA.get(_l) is not None]
+              if _locsA:
+                  _keyA = (tuple(_locsA), tuple(_run_panel),
+                           tuple(len(_crA[_l].get("dates") or []) for _l in _locsA),
+                           tuple(st.session_state.get("acooc_ran_dates") or ()))
+                  _cacheA = st.session_state.get("acooc_panel_summary")
+                  if not _cacheA or _cacheA[0] != _keyA:
+                      from process.panel_summary import (panel_summary as _psum,
+                                                         summary_lines as _plines,
+                                                         usable_samples as _pusable)
+                      from process.variant_explorer import own_of as _own_ofA
+                      _plA = cached_get_pango_loader()
+                      _ownA = {_v: _own_ofA(_v, _plA) for _v in _run_panel}
+                      _cacheA = (_keyA, _plines(_psum(
+                          {_l: _panel_verdicts(_crA[_l], _run_panel, _ownA) for _l in _locsA},
+                          {_l: _pusable(_crA[_l]) for _l in _locsA}, list(_run_panel),
+                          int(get_cooc_setting("check.thin_well_min", default=2)))))
+                      st.session_state["acooc_panel_summary"] = _cacheA
+                  _lA = _cacheA[1]
+                  st.markdown(f"**{_lA['headline']}**"
+                              + "".join(f"\n- {_b}" for _b in _lA["bullets"]))
+                  for _w in _lA["warnings"]:
+                      st.warning(_w)
+                  _waitA = len(location_names) - len(_locsA)
+                  st.caption(_lA["samples"]
+                             + (f" · {_waitA} cit{'ies' if _waitA != 1 else 'y'} still being "
+                                "checked" if _waitA else "")
+                             + " · Seen = its own combinations of mutations on 2 or more "
+                             "amplicons of a sample, as in the tree (step 3).")
+              elif _cooc_outstanding:
+                  st.caption("\u23f3 Checking your panel in the data\u2026")
+              st.caption("Variant shares over time per city, with LolliPop. The plots can only "
+                         "show lineages that are in the panel; what is outside it is step 3. "
                          "Undetermined = the share no panel variant can take; a low "
                          "value doesn't prove the panel is complete.")
               _dc1, _dc2, _dc3 = st.columns(3)
@@ -2173,8 +2123,18 @@ def app():
                       _render_covvfit(_cvr, color_map=_variant_colors(),
                                       checked=list(location_names))
 
+              st.markdown("---")
+              _nxa, _nxb = st.columns([2, 1])
+              _nxa.markdown("**Next · step 3.** These plots only show the lineages in your "
+                            "panel. The deep scan names what is outside it.")
+              with _nxb:
+                  if st.button("Find what is outside the panel \u2192", key="acooc_go_scan",
+                               use_container_width=True):
+                      st.session_state["acooc_section"] = "Lineages"
+                      st.rerun()
 
-            if _active_section in ("Panel check", "Lineages"):
+
+            if _active_section == "Lineages":
               # panel-changed warning: scanner findings reflect the panel that was
               # run, so flag when the current selection differs.
               # (2026-10-09: the run line above the progress box says when
@@ -2201,161 +2161,16 @@ def app():
                       return f"{_x.day} {_x.strftime('%b')}"
                   except Exception:
                       return d
-              # the graph needs only phase 1 (completeness)
-              _graph_locs = [l for l in location_names if _cr_all.get(l) is not None]
-              if _graph_locs and _active_section == "Panel check":
-                  st.markdown("#### Panel check: step 1 of 2")
-                  # 2026-11-19: says what the graph counts and what it cannot show. Until
-                  # then: "Is your panel good enough for deconvolution? Mostly green =
-                  # the deconvolution can split the signal", which the graph cannot tell
-                  # (PJ.2.1, Lugano, 11 Oct: 0.1 % here, 284,064 evidence reads in the
-                  # deep scan).
-                  st.markdown(
-                      "**Step 1 · now, before the deep scan (seconds).** This graph reads only "
-                      "the positions where your panel's lineages have a mutation, and counts "
-                      "only reads carrying 2 or more of those mutations.  \n"
-                      "Green: all of a read's mutations fit one panel lineage · light green: "
-                      "one change away from a panel lineage (hover for which); a band that "
-                      "grows over the weeks is a sublineage spreading · grey: fits no panel "
-                      "lineage.")
-                  st.markdown(
-                      "**How to read it.** A lot of grey: the panel is clearly off, and the "
-                      "deep scan will take longer. Mostly green: no alarm at these positions, "
-                      "but not proof that the panel is complete. A lineage that shares these "
-                      "mutations with a panel lineage, or has its own at other positions, "
-                      "stays green.")
-                  st.markdown(
-                      "**Step 2 · after the deep scan (minutes).** The deep scan also reads the "
-                      "positions where the data shows a mutation and names what is outside "
-                      "your panel: see **Lineages**.")
-                  if _until_short:
-                      st.caption("📅 Data until " + " · ".join(
-                          f"{l.split('(')[0].strip()} {_dshort(d)}"
-                          for l, d in sorted(_until_short.items()))
-                          + f" — the window runs to {_dshort(_win_end)}; later dates have "
-                          "no samples yet.")
-                  # One shared legend ABOVE the grid; every plot has
-                  # show_legend=False and the same fixed height, so all plot areas
-                  # are identical. (Previously the legend went on the first plot
-                  # only and ate into its fixed height, making it shorter.)
-                  _comp_leg = [
-                      ("#16a34a", "explained by the panel"),
-                      ("#4ade80", "panel ± 1 change"),
-                      ("#9ca3af", "not explained"),
-                  ]
-                  # panel union (city-independent) for the near-panel split —
-                  # a read that is a panel variant + <2 stray mutations counts
-                  # toward completeness, not the grey gap.
-                  _pl_pu = cached_get_pango_loader()
-                  _panel_union = {}   # {variant: signature}
-                  # use the panel that was RUN (frozen with the cached results),
-                  # not the live selection — so editing the panel without
-                  # re-running doesn't silently change the completeness graph.
-                  for _puv in (st.session_state.get("acooc_ran_panel")
-                               or all_selected_variants):
-                      for _pum in (_pl_pu.get_signature(_puv) or []):
-                          if _pum and _pum[-1] in "ACGT":
-                              _panel_union.setdefault(_puv, set()).add(_pum)
-                  st.markdown(
-                      "<div style='display:flex;gap:14px;flex-wrap:wrap;"
-                      "font-size:11.5px;color:#6b7280;margin:2px 0 8px;'>"
-                      + "".join(
-                          f"<span><span style='display:inline-block;width:11px;"
-                          f"height:11px;border-radius:2px;background:{_c};"
-                          f"vertical-align:-1px;margin-right:5px;'></span>{_t}</span>"
-                          for _c, _t in _comp_leg)
-                      + "</div>", unsafe_allow_html=True)
-                  # which read set (2026-11-05): the panel check reads the
-                  # panel's positions only; the deep scan also reads the
-                  # positions where the data shows a mutation, so a lineage
-                  # whose mutations lie elsewhere can show up there. The deep
-                  # rows come ready from the worker (result["deep_composition"]).
-                  _deep_rows = {l: (_sr_all.get(l) or {}).get("deep_composition")
-                                for l in location_names}
-                  _have_deep = any(_deep_rows.values())
-                  _use_deep = False
-                  if _have_deep:
-                      _use_deep = st.radio(
-                          "Positions read", ["the panel's own (fast)",
-                                             "all the deep scan read"],
-                          horizontal=True, key="acooc_comp_positions",
-                          help="The panel check reads only the positions the panel's lineages "
-                               "carry. The deep scan also reads the positions where the data "
-                               "shows a mutation, so a lineage whose mutations lie elsewhere "
-                               "can appear there — with more sequencing noise in the grey band."
-                      ) == "all the deep scan read"
-                  _grid_locs = list(location_names)
-                  def _one_city(_lc):
-                      _du = (f" <span style='font-weight:400;color:#6b7280;'>· data until "
-                             f"{_dshort(_until_short[_lc])}</span>" if _lc in _until_short else "")
-                      if (_cr_all.get(_lc) is not None and _sr_all.get(_lc) is None
-                              and st.session_state.get("acooc_want_scan")):
-                          _du += (" <span style='font-weight:400;color:#6b7280;'>· deep scan "
-                                  "running</span>")
-                      st.markdown(f"<div style='font-size:12px;font-weight:600;'>"
-                                  f"{_lc}{_du}</div>", unsafe_allow_html=True)
-                      # 2026-11-19: thin samples (process.sample_qc.well_covered, the
-                      # tree's rule) are left out and named. Until then the only gate
-                      # was graph.min_reads, so a sample with a few deep amplicons was
-                      # drawn like a well-covered one.
-                      _rws = None
-                      if _use_deep and _deep_rows.get(_lc):
-                          _rws, _rkey = list(_deep_rows[_lc]), _lc + "-deep"
-                      elif _use_deep:
-                          st.caption("No deep scan for this city yet.")
-                      elif _cr_all.get(_lc) is not None:
-                          from process.completeness_composition import compute_completeness_composition
-                          _rws = compute_completeness_composition(
-                              _cr_all[_lc], _sr_all.get(_lc) or {}, panel_union=_panel_union)
-                          _rkey = _lc
-                      else:
-                          st.caption("\u23f3 computing\u2026")
-                      if _rws is not None:
-                          from process.sample_qc import well_covered as _wc_g
-                          _sq_g = (_cr_all.get(_lc) or {}).get("sample_qc") or {}
-                          _thin_g = {str(_d)[:10] for _d, _q in _sq_g.items() if _wc_g(_q) is False}
-                          _out_g = sorted(str(_r["date"])[:10] for _r in _rws
-                                          if str(_r["date"])[:10] in _thin_g)
-                          _rws = [_r for _r in _rws if str(_r["date"])[:10] not in _thin_g]
-                          if _out_g and not _rws:
-                              st.caption(f"Nothing drawn: all {len(_out_g)} samples with enough "
-                                         "reads are thin (" + ", ".join(_dshort(_d) for _d in _out_g) + ").")
-                          else:
-                              _render_composition({}, {}, key=_rkey, show_legend=False, rows=_rws)
-                              if _out_g:
-                                  st.caption(f"{len(_out_g)} thin sample{'s' if len(_out_g) > 1 else ''} "
-                                             "left out: " + ", ".join(_dshort(_d) for _d in _out_g))
-                  if len(_grid_locs) == 1:
-                      _one_city(_grid_locs[0])
-                  else:
-                      for _i in range(0, len(_grid_locs), 2):
-                          _cols = st.columns(2)
-                          for _j, _lc in enumerate(_grid_locs[_i:_i+2]):
-                              with _cols[_j]:
-                                  _one_city(_lc)
-                  st.caption("Thin samples are judged as in the Lineages tree: median depth "
-                             "and share of amplicons with 100 reads or more.")
-                  _n1, _n2, _n3 = st.columns(3)
-                  with _n1:
-                      if st.button("Go to deconvolution →", key="acooc_go_deconv",
-                                   use_container_width=True):
-                          st.session_state["acooc_section"] = "Deconvolution"
-                          st.rerun()
-                  with _n2:
-                      if st.button("Find what's missing (deep scan) →", key="acooc_go_scan",
-                                   use_container_width=True):
-                          st.session_state["acooc_section"] = "Lineages"
-                          st.rerun()
-                  with _n3:
-                      st.button("Suggest a panel · release 2", key="acooc_suggest_panel",
-                                use_container_width=True, disabled=True,
-                                help="Coming in release 2: a panel proposed from the data.")
+              # 2026-11-20: the stacked "explained by the panel" graph that stood
+              # here is removed (process/panel_summary.py says why); the panel in
+              # the data is now said in words on the abundance tab.
 
               if _active_section == "Lineages":
-                st.markdown("#### Lineages")
+                st.markdown("#### Candidates")
                 st.caption("Which lineages are really there. Your panel rows have their ★ "
                            "check now; the deep scan adds what's outside your panel, then the "
-                           "cross-check checks them in every city.")
+                           "cross-check checks them in every city. To look closer at one "
+                           "lineage: step 4.")
                 _ls1, _ls2 = st.columns([1, 2])
                 with _ls1:
                     _btn_scan()
