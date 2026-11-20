@@ -25,7 +25,7 @@ from utils.config import get_wiseloculus_url, get_cooc_setting
 
 from components.abundance_cooc_tree import render_panel_tree, recombinant_parents, tree_rows
 from components.jaccard_heatmap import render_jaccard_heatmap
-from components.variant_explorer_ui import render_variant_explorer
+from components.assess_ui import render_assess
 # the table's decisions, shared with the reproducibility study (2026-10-15)
 from process.family import (family_rows as _family_by_jaccard,
                             panel_verdicts as _panel_verdicts, plus_add as _plus_add)
@@ -394,10 +394,12 @@ def _panel_diff(used, now) -> str:
 # button (removed: each step now ends with what to do next).
 _SECTION_GROUPS = [("Step 2 · Abundance", ["Deconvolution"]),
                    ("Step 3 · Candidates", ["Lineages"]),
-                   # per-lineage tools: they work without the deep scan and use
-                   # it when it's there (Signal over time needs a run's cities)
-                   ("Step 4 · Assess one lineage", ["Signal over time", "Investigate a variant"])]
-_SECTION_LABEL = {"Deconvolution": "LolliPop and CovvFit", "Lineages": "Deep scan and tree"}
+                   # one lineage at a time (components/assess_ui.py, 2026-11-20;
+                   # until then two tabs, "Signal over time" and "Investigate a
+                   # variant"): works without the deep scan, uses it when it's there
+                   ("Step 4 · Assess", ["Assess"])]
+_SECTION_LABEL = {"Deconvolution": "LolliPop and CovvFit", "Lineages": "Deep scan and tree",
+                  "Assess": "One lineage"}
 
 
 def _render_section_tabs(marks: dict) -> str:
@@ -413,7 +415,7 @@ def _render_section_tabs(marks: dict) -> str:
     for gi, (_, xs) in enumerate(_SECTION_GROUPS):
         if gi:
             spec.append(0.06)                          # separator
-        spec += [1.15 if x == "Investigate a variant" else 1 for x in xs]
+        spec += [1 for _x in xs]
     sep = ("<div style='border-left:1px solid rgba(0,0,0,.18);height:{h}px;"
            "width:0;margin:0 auto;'></div>")
     lab_cols, btn_cols = st.columns(spec), st.columns(spec)
@@ -1100,27 +1102,19 @@ def app():
             _sec0 = _render_section_tabs({"label:Deconvolution": "LolliPop ○ · CovvFit ○",
                                           "Lineages": " ○"})
             st.markdown("<hr style='margin:2px 0 10px;opacity:.12;'>", unsafe_allow_html=True)
-            if _sec0 == "Investigate a variant":
-                # no run needed (2026-10-27): the sidebar's cities, dates and
-                # panel; the worker reads each sample's coverage itself
-                render_variant_explorer(pango_loader=cached_get_pango_loader(),
-                                        panel=all_selected_variants,
-                                        cities=list(selected_locations) or None,
-                                        start_date=start_date.isoformat(),
-                                        end_date=end_date.isoformat(),
-                                        celery_app=celery_app,
-                                        clinical=_explorer_clinical(start_date.isoformat(),
-                                                                    end_date.isoformat()),
-                                        pango_parent=st.session_state.get("acooc_pango_parent"))
-            elif _sec0 == "Signal over time":
-                # no run needed (2026-10-28): it reads LAPIS itself; the
-                # sidebar's cities, dates and panel; regions from ★ markers
-                from components.signal_over_time_ui import render_signal_over_time
-                render_signal_over_time(
-                    pango_loader=cached_get_pango_loader(), client=wiseLoculus,
-                    cities=list(selected_locations), start_date=start_date.isoformat(),
-                    end_date=end_date.isoformat(), panel=all_selected_variants,
-                    scanner_results={})
+            if _sec0 == "Assess":
+                # no run needed: the left side's cities, dates and panel; the
+                # worker reads each sample's coverage itself, the heatmaps read
+                # LAPIS, regions from ★ markers
+                render_assess(pango_loader=cached_get_pango_loader(), client=wiseLoculus,
+                              panel=all_selected_variants,
+                              cities=list(selected_locations),
+                              start_date=start_date.isoformat(),
+                              end_date=end_date.isoformat(), celery_app=celery_app,
+                              clinical=_explorer_clinical(start_date.isoformat(),
+                                                          end_date.isoformat()),
+                              pango_parent=st.session_state.get("acooc_pango_parent"),
+                              scanner_results={})
             else:
                 st.info({
                     "Deconvolution": "Press ▶ Run (on the left). You then get, in this order: "
@@ -2427,7 +2421,7 @@ def app():
                 if _ready_locs:
                     from components import variants_table as _vt
                     st.markdown("---")
-                    st.markdown("### Variants")
+                    st.markdown("**Every lineage, per city**")
                     st.caption("Evidence from reads only, one column per city. The overview "
                                "covers all cities; click a city cell for its details. Hover "
                                "anything for more; + Add puts a lineage in your panel — "
@@ -2789,45 +2783,35 @@ def app():
                         st.session_state["acooc_vv_last_click"] = _click.get("t")
                         if _click.get("add"):
                             st.session_state[f"acooc_add_variant_pending_{_click['add']}"] = _click["add"]
+                        elif _click.get("assess"):
+                            # the name of a row (2026-11-20): open it in step 4
+                            st.session_state["acooc_assess_pick"] = _click["assess"]
+                            st.session_state["acooc_section"] = "Assess"
                         elif _click.get("city") in _ready_locs:
                             st.session_state["acooc_tree_city"] = _click["city"]
                         st.rerun()
 
-                    st.caption("📈 Per-week heatmaps of any lineage or novel pattern: "
-                               "**Signal over time**.")
+                    st.caption("Next · step 4: click a lineage's name to assess it — is it "
+                               "really there, its signal per week, what the tree says.")
 
-            if _active_section == "Investigate a variant":
-              # ── Investigate a variant (on-demand explorer) ─────────────────────
-              st.markdown("---")
-              # "Check in data" uses the run's cities, window and panel, so its
-              # answer matches the results above
+            if _active_section == "Assess":
+              # ── one lineage (2026-11-20): Check in data, its signal per week,
+              #    what the tree says. The run's cities, window and panel, so the
+              #    answer matches the tree's. ─────────────────────────────────────
               _rd = st.session_state.get("acooc_ran_dates") or (start_date.isoformat(),
                                                                 end_date.isoformat())
-              render_variant_explorer(
-                  pango_loader=cached_get_pango_loader(),
+              render_assess(
+                  pango_loader=cached_get_pango_loader(), client=wiseLoculus,
                   panel=st.session_state.get("acooc_ran_panel") or all_selected_variants,
-                  # the look-up always works; "Check in data" waits for the panel
-                  # check only (its sample coverage), not the deep scan (2026-10-27)
-                  cities=None if _cooc_outstanding else list(location_names), start_date=_rd[0], end_date=_rd[1],
-                  celery_app=celery_app,
-                  # the tree's inputs, so the answer is the tree's (2026-10-27)
+                  cities=list(location_names), start_date=_rd[0], end_date=_rd[1],
+                  # "Check in data" waits for the panel check only (its sample
+                  # coverage), not the deep scan
+                  celery_app=None if _cooc_outstanding else celery_app,
+                  # the tree's inputs, so the answer is the tree's
                   quality={_l: (_r or {}).get("sample_qc") for _l, _r in
                            (st.session_state.get("acooc_cooc_results") or {}).items()},
                   clinical=_explorer_clinical(_rd[0], _rd[1]),
                   pango_parent=st.session_state.get("acooc_pango_parent"),
-              )
-
-            if _active_section == "Signal over time":
-              # ── per-week heatmaps (2026-10-02; were at the bottom of the
-              #    co-occurrence results) ─────────────────────────────────────────
-              st.markdown("---")
-              from components.signal_over_time_ui import render_signal_over_time
-              _rd2 = st.session_state.get("acooc_ran_dates") or (start_date.isoformat(),
-                                                                 end_date.isoformat())
-              render_signal_over_time(
-                  pango_loader=cached_get_pango_loader(), client=wiseLoculus,
-                  cities=list(location_names), start_date=_rd2[0], end_date=_rd2[1],
-                  panel=st.session_state.get("acooc_ran_panel") or all_selected_variants,
                   # the scan's groups and evidence days once it is done; before
                   # that, every lineage uses its ★ marker groups
                   scanner_results=({} if _scan_outstanding else

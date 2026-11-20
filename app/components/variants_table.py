@@ -17,7 +17,8 @@ expandable groups) and patterns too broad to name, each with per-city days.
 
 Rendered as a small bidirectional component (plain HTML + the Streamlit
 component message protocol, no build step): hover works inside it, and a
-click returns {"add": node, "t": ms} or {"city": name, "t": ms} to Python.
+click returns {"add": node, "t": ms}, {"city": name, "t": ms} or (a row's
+name, 2026-11-20) {"assess": node, "t": ms} to Python.
 """
 from __future__ import annotations
 
@@ -109,6 +110,9 @@ CSS = """
 .vt .h { position:absolute; top:50%; height:0; border-top:1.5px solid #d3d1c7; }
 .vt .dot { position:absolute; top:50%; border-radius:50%; box-sizing:border-box; }
 .vt .nm { font-weight:600; }
+/* a row's name opens the lineage in step 4, Assess (2026-11-20) */
+.vt .nm[data-assess] { cursor:pointer; }
+.vt .nm[data-assess]:hover { text-decoration:underline; }
 .vt .spl { color:#9a988f; font-size:12.5px; display:inline-block; max-width:280px; overflow:hidden;
            text-overflow:ellipsis; vertical-align:middle; }
 .vt .par { color:#6b7280; font-size:12.5px; margin-left:8px; }
@@ -1204,7 +1208,7 @@ def _detail_row(gid, v, per_city, cities, sel, n_cols, found=False, clin=None, p
              + (_clin_links(own[:12]) + " · " if own else "")
              + _ext(_ww_link(v, sel), f"wastewater, {city_name(sel)} (GenSpectrum)",
                     "mutation heatmaps of the lineage and its sublineages")
-             + "<span class='dim'> · each mutation per week: Signal over time (Look-up)</span></div>")
+             + "<span class='dim'> · each mutation per week: step 4, Assess</span></div>")
     al, ct = _absent_line(per_city), _counted_text(per_city, cities)
     allc = (("<div style='font-size:12.5px;margin:6px 0;white-space:normal;max-width:900px'><b>All cities</b> · "
              + " · ".join(_e(x) for x in (ct, al) if x) + "</div>") if (al or ct) else "")
@@ -2619,8 +2623,9 @@ def build(cities, sel, rows, verdicts, findings, current_panel, ot=(),
             ov, ovtip, dcol, ncol, dk = _panel_overview(pc, cities, (panel_weekly or {}).get(v),
                                                         (trial or {}).get(v),
                                                         (trial_stats or {}).get(v))
-            tip = f"{v}: in the panel" + (f" · {ovtip}" if ovtip else "")
-            name = f"<span class='nm' style='color:{ncol}'>{_e(v)}</span>{chips}"
+            tip = (f"{v}: in the panel" + (f" · {ovtip}" if ovtip else "")
+                   + " · click the name to assess it (step 4)")
+            name = f"<span class='nm' data-assess='{_e(v)}' style='color:{ncol}'>{_e(v)}</span>{chips}"
             tc = _tree_cell(r, dcol, dk, name, tip)
             tint = None                     # no row tint (2026-10-20)
             dgid = "det-" + re.sub(r"[^A-Za-z0-9]", "_", v)
@@ -2643,8 +2648,9 @@ def build(cities, sel, rows, verdicts, findings, current_panel, ot=(),
                 folded.append(v)
                 r = dict(r, depth=0, guides=[], last=True, has_children=False)
             fam_desc = f.get("descendants") or []
-            tip = f"{v}: suggested by the reads, not in the panel"
-            name = f"<span class='nm' style='color:{ncol}'>{_e(v)}</span>{chips}"
+            tip = (f"{v}: suggested by the reads, not in the panel"
+                   " · click the name to assess it (step 4)")
+            name = f"<span class='nm' data-assess='{_e(v)}' style='color:{ncol}'>{_e(v)}</span>{chips}"
             tc = _tree_cell(r, col, dk, name, tip)
             tint = None                     # no row tint (2026-10-20)
             dgid = "det-" + re.sub(r"[^A-Za-z0-9]", "_", v)
@@ -3007,7 +3013,7 @@ SHORT_LEGEND = (
     + _ld(f"background:{RED}", "add to panel")
     + _ld(f"border:2px solid {RED}", "watch")
     + _ld("border:2px solid #d1d5db", "fading / covered / suggested")
-    + "<span class='dim'>click a cell for its details · ⓘ more: “How to read this page” above the tabs</span>"
+    + "<span class='dim'>click a cell for its details · click a name to assess the lineage (step 4)</span>"
     + "</div></div>")
 
 
@@ -3100,6 +3106,13 @@ window.vtClick = function (e, send, sendHeight) {
     b.disabled = true; b.textContent = "adding…";
     send("streamlit:setComponentValue",
          {value: {add: b.getAttribute("data-add"), t: Date.now()}, dataType: "json"});
+    return;
+  }
+  // a row's name: open that lineage in step 4, Assess (2026-11-20)
+  var a = e.target.closest("[data-assess]");
+  if (a) {
+    send("streamlit:setComponentValue",
+         {value: {assess: a.getAttribute("data-assess"), t: Date.now()}, dataType: "json"});
     return;
   }
   var c = e.target.closest("[data-city]");
