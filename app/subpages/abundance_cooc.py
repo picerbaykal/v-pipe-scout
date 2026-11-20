@@ -1807,6 +1807,9 @@ def app():
                 _fl = _ss.get("acooc_failed", {})
                 _t0s = _ss.setdefault("acooc_phase_t0", {})
                 _ready = [False]
+                # per stage: tasks finished but not collected yet / still running
+                # (2026-11-20, for the Assess tab: see _poll_tasks)
+                _fin, _run = {}, {}
                 _summary, _bars = [], ""
 
                 def _one(stage, tk, rk, l):
@@ -1821,6 +1824,9 @@ def app():
                     if _tasks.get(l):
                         if live and celery_app.AsyncResult(_tasks[l]).ready():
                             _ready[0] = True
+                            _fin[stage] = _fin.get(stage, 0) + 1
+                        elif live:
+                            _run[stage] = _run.get(stage, 0) + 1
                         _f, _msg = _task_frac(_tasks[l]) if live else (0.0, "")
                         return _f, "running", _msg
                     return 0.0, "none", ""
@@ -1896,6 +1902,8 @@ def app():
                         f"<div style='display:flex;flex-wrap:wrap;gap:6px 4px;'>{_track}</div>{_sub}</div>")
                 st.markdown(f"<div style='font-size:13px;color:#5F5E5A;'>{' · '.join(_summary)}</div>"
                             + _bars, unsafe_allow_html=True)
+                # a whole stage is in: every task of it that was started has finished
+                _ss["acooc_stage_whole"] = any(_n and not _run.get(_s) for _s, _n in _fin.items())
                 return _ready[0]
 
             _pbox = st.container(border=True)
@@ -1906,7 +1914,15 @@ def app():
                         @st.fragment(run_every=3)
                         def _poll_tasks():
                             if _phase_bars(live=True):
-                                st.rerun(scope="app")
+                                # A finished task is collected by redrawing the whole
+                                # page. On the Assess tab that wipes what is being read
+                                # (its check row and heatmaps vanish and come back), once
+                                # per city and task. There, wait until a whole stage is in
+                                # (2026-11-20): the next stage starts from all cities
+                                # anyway, and the bars above stay live meanwhile.
+                                if (st.session_state.get("acooc_section") != "Assess"
+                                        or st.session_state.get("acooc_stage_whole")):
+                                    st.rerun(scope="app")
                         _poll_tasks()
                     else:
                         _phase_bars(live=False)
