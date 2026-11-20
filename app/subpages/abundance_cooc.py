@@ -620,7 +620,27 @@ def _deconv_mean(location_result: dict, location: str, variant: str):
     return (sum(vals) / len(vals)) if vals else None
 
 
+def _keep_assess_state():
+    """The Assess tab's choices survive a page run that stops early (2026-11-20).
+
+    Streamlit forgets a widget's value when a run ends without drawing the
+    widget. While tasks finish, the page restarts itself before it reaches the
+    tabs (st.rerun after collecting a result), so the lineage picker went back
+    to empty and everything under it vanished, heatmap switches included.
+    Writing a value back to its own key at the start of a run keeps it. Only
+    the pickers and switches: a button's key must not be written."""
+    _ss = st.session_state
+    for _k in list(_ss.keys()):
+        if (_k in ("acooc_assess_pick", "acooc_assess_city", "acooc_assess_shared")
+                or str(_k).startswith(("hmc_", "hmm_"))):
+            try:
+                _ss[_k] = _ss[_k]
+            except Exception:
+                pass
+
+
 def app():
+    _keep_assess_state()
     # Scanner-added variants live in their OWN plain session key (NOT a widget
     # key), so adding one never mutates the multiselect widgets' state — which
     # was wiping the OT panel on rerun. They're merged into the panel at build
@@ -2810,11 +2830,12 @@ def app():
                     st.caption("Next · step 4: click a lineage's name to assess it — is it "
                                "really there, its signal per week, what the tree says.")
 
-            def _assess_pairs(_v):
-                """a lineage's specific pairs from the results the tree uses (deep
-                scan, cross-check, panel check), for the heatmaps of step 4"""
-                from components.assess_ui import pairs_from as _pf
-                _out = set()
+            def _assess_checks(_v):
+                """a lineage's check results as the tree has them (deep scan,
+                cross-check, panel check), one per city: its specific pairs for
+                the heatmaps of step 4 and its markers' reads for the primer
+                sites"""
+                _out = []
                 _ss = st.session_state
                 for _l in location_names:
                     _sr = (_ss.get("acooc_scanner_results") or {}).get(_l) or {}
@@ -2823,7 +2844,8 @@ def app():
                                   .get("per_variant") or {}).get(_v)),
                                 ((((_ss.get("acooc_cooc_results") or {}).get(_l) or {})
                                   .get("panel_check") or {}).get(_v))):
-                        _out |= _pf(_pv)
+                        if _pv:
+                            _out.append(_pv)
                 return _out
 
             if _active_section == "Assess":
@@ -2850,7 +2872,7 @@ def app():
                                    st.session_state.get("acooc_scanner_results", {}) or {}),
                   default_city=st.session_state.get("acooc_tree_city"),
                   scanning=_scan_outstanding,
-                  pairs_of=_assess_pairs,
+                  checks_of=_assess_checks,
               )
 
 

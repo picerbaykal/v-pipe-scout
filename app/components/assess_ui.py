@@ -10,6 +10,9 @@ questions:
   2 · Its signal per week   the co-occurrence and mutation heatmaps, one city
   3 · What the tree says    its ★ markers, where it belongs, near-identical
                             lineages, and how its markers were chosen
+  4 · Primer sites          its mutations under a primer of the amplicon
+                            scheme, and what that can hide (process/
+                            primer_sites.py); needs no data
 
 Until then these were two tabs with a picker each, "Investigate a variant"
 (components/variant_explorer_ui.py: 3 and 1) and "Signal over time"
@@ -166,19 +169,63 @@ def _signal(name, blocks, ev, client, cities, start_date, end_date, default_city
                          pairs=sorted(pairs or ()))
 
 
+def observed_from(pvs) -> dict:
+    """{mutation: (reads carrying it, reads covering it)} summed over every
+    sample of the check results given ({per_date: {date: {mutation: [covering,
+    carrying, ...]}}}); pair cells left out. Pure."""
+    out = {}
+    for pv in pvs or []:
+        for cells in ((pv or {}).get("per_date") or {}).values():
+            for k, x in (cells or {}).items():
+                if "+" in str(k) or not x or len(x) < 2:
+                    continue
+                h, c = out.get(k, (0, 0))
+                out[k] = (h + int(x[1] or 0), c + int(x[0] or 0))
+    return out
+
+
+def _primers(name, pango_loader, markers, pvs):
+    """Part 4, folded: the lineage's mutations under primers. The fold's title
+    is the answer in one line."""
+    from process.primer_sites import load_primers, primer_report, report_lines
+    try:
+        from process.amplicons import get_inserts
+        ins = get_inserts() or None
+    except Exception:
+        ins = None
+    r = primer_report(pango_loader.get_signature(name) or [], load_primers(), ins, markers)
+    L = report_lines(name, r, observed_from(pvs))
+    with st.expander(f"4 · Primer sites · {L['headline']}", expanded=False):
+        st.caption("Could the amplicon scheme (ARTIC v5.4.2) fail to copy this lineage somewhere? "
+                   "A mutation inside a primer's binding site can keep the primer from binding, "
+                   "so that amplicon is not copied for this lineage. The other lineages still "
+                   "fill it, so its coverage looks normal and the data cannot show the loss. "
+                   "Read from the Pango tree and the primer positions; a prediction.")
+        for x in L["verdict"]:
+            st.markdown(x)
+        if L["table"]:
+            st.markdown("**Its mutations under a primer**")
+            st.markdown(L["table"])
+        if L["hidden"]:
+            st.markdown("**What a loss would hide**")
+            st.markdown(L["hidden"])
+        for x in L["notes"]:
+            st.caption(x)
+
+
 def render_assess(pango_loader, client=None, panel=None, cities=None, start_date=None,
                   end_date=None, celery_app=None, quality=None, clinical=None,
                   pango_parent=None, scanner_results=None, default_city=None,
-                  scanning=False, key_prefix="acooc_assess", pairs_of=None):
+                  scanning=False, key_prefix="acooc_assess", checks_of=None):
     """cities, start_date, end_date: the run's (or, before a run, the left
     side's). quality: {city: sample_qc} of the run. scanner_results: the deep
-    scan's, {} while it runs. pairs_of(lineage) -> its specific pairs from the
-    page's results (tree rows), or None."""
+    scan's, {} while it runs. checks_of(lineage) -> its check results as the
+    tree has them, one {markers, pairs, per_date} per city, or None."""
     st.markdown("#### Assess one lineage")
     st.caption("One lineage, everything the page knows about it: is it in your cities' data, "
                "how its signal looks week by week, and what the Pango tree says. Works for a "
                "candidate from step 3, a panel lineage, or any lineage you type; no run needed "
-               "for part 3.")
+               "for parts 3 and 4.")
     cities = list(cities or [])
     panel = list(panel or [])
     if scanning:
@@ -245,13 +292,16 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
                        pango_parent=pango_parent)
 
     st.markdown("##### 2 · Its signal per week")
-    pairs = set()
+    # every check the page has of this lineage: the tree's and this tab's own
     try:
-        pairs |= set(pairs_of(pick) or ()) if pairs_of else set()
+        pvs = list(checks_of(pick) or []) if checks_of else []
     except Exception:
-        pass
-    for _r in ((st.session_state.get(f"{key_prefix}_check") or {}).get("raw") or {}).values():
-        pairs |= pairs_from(_r)
+        pvs = []
+    pvs += [x for x in ((st.session_state.get(f"{key_prefix}_check") or {}).get("raw")
+                        or {}).values() if x]
+    pairs = set()
+    for _pv in pvs:
+        pairs |= pairs_from(_pv)
     _signal(pick,
             lambda c: (blocks_by.get(c) or {}).get(pick) or marker_blocks(pick, pango_loader, panel),
             lambda c: (days_by.get(c) or {}).get(pick),
@@ -263,3 +313,8 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
         _funnel(pick, pango_loader, panel)
     except Exception as e:                          # never break the view
         st.caption(f"(marker steps unavailable: {e})")
+
+    try:
+        _primers(pick, pango_loader, r.get("markers") or [], pvs)
+    except Exception as e:
+        st.caption(f"(primer sites unavailable: {e})")
