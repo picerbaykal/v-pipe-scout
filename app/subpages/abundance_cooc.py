@@ -2745,6 +2745,21 @@ def app():
                                     + _panel_diff(_scp_old, _run_panel)
                                     + ") · Re-run deep scan to update them"
                                     + (" · " + _tr_note if _tr_note else ""))
+                    # 2026-11-20: the found rows in one sentence above the tree
+                    # (process/candidates.py): which lineages are ready, how many
+                    # are not. The tree below is the detail.
+                    if _findings:
+                        from process.candidates import (candidate_rows as _cand_rows,
+                                                        candidates_line as _cand_line)
+                        _cl = _cand_line(_cand_rows(_findings))
+                        if _cl:
+                            st.markdown(_cl)
+                            st.caption("Confirmed = seen in enough cities and weeks on "
+                                       "well-covered samples. Ready to add = confirmed several "
+                                       "weeks in a row (+ Add on its row in the tree).")
+                    elif not _scan_running and not _scan_res_all:
+                        st.caption("Outside your panel: nothing yet. Run the deep scan to "
+                                   "find the lineages your panel does not have.")
                     from process.sample_qc import well_covered as _wc_q
                     _swell = {_c: {str(_d)[:10]: bool(_wc_q(_q)) for _d, _q in
                                    ((_cr_all.get(_c) or {}).get("sample_qc") or {}).items()}
