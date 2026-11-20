@@ -57,6 +57,37 @@ def _facts(r, pango_loader):
                 + "</div>", unsafe_allow_html=True)
 
 
+def _pos(m):
+    d = ""
+    for ch in str(m):
+        if not ch.isdigit():
+            break
+        d += ch
+    return int(d) if d else 0
+
+
+def split_blocks(blocks):
+    """(regions to show, regions held back) for the heatmaps (2026-11-20).
+
+    The deep scan hands over one block per sublineage it saw, so the same
+    region comes many times and most hold no mutation of the lineage's own
+    (PJ.2.1, Lugano: 23 regions, 14 of them 22,775-23,075 "shared only").
+    Shown: the regions with a mutation of its own (★), the ones the assessment
+    rests on; a region whose mutations are all inside another shown region is
+    dropped. Held back, behind a switch: the regions with shared mutations
+    only, without repeats. Both in genome order. Pure."""
+    def uniq(bs):
+        keep = []
+        for b in sorted(bs, key=lambda b: -len(b.get("discriminating") or [])):
+            ms = set(b.get("discriminating") or [])
+            if ms and not any(ms <= set(k.get("discriminating") or []) for k in keep):
+                keep.append(b)
+        return sorted(keep, key=lambda b: min(_pos(m) for m in b["discriminating"]))
+    star = [b for b in (blocks or []) if any((b.get("mut_star") or {}).values())]
+    rest = [b for b in (blocks or []) if not any((b.get("mut_star") or {}).values())]
+    return uniq(star), uniq(rest)
+
+
 def _signal(name, blocks, ev, client, cities, start_date, end_date, default_city, key_prefix):
     """The heatmaps of one lineage or pattern in one city."""
     if not (cities and start_date and end_date and client):
@@ -64,9 +95,23 @@ def _signal(name, blocks, ev, client, cities, start_date, end_date, default_city
         return
     idx = cities.index(default_city) if default_city in cities else 0
     city = st.selectbox("City", cities, index=idx, key=f"{key_prefix}_city")
-    b = blocks(city)
-    if not b:
+    b_all = blocks(city)
+    if not b_all:
         st.caption(f"{name} has no ★ marker: nothing specific to show.")
+        return
+    # the regions with a mutation of its own; the rest behind a switch
+    b, held = split_blocks(b_all)
+    n_drop = len(b_all) - len(b) - len(held)
+    if held:
+        if st.toggle(f"Also show {len(held)} region{'s' if len(held) != 1 else ''} with shared "
+                     "mutations only (none of its own)", value=not b,
+                     key=f"{key_prefix}_shared"):
+            b = b + held
+    if n_drop > 0:
+        st.caption(f"{n_drop} repeated region{'s' if n_drop != 1 else ''} left out "
+                   "(the same mutations, seen through another sublineage).")
+    if not b:
+        st.caption(f"{name} has no region with a mutation of its own here.")
         return
     from components.scanner_heatmap import render_clade_heatmap
     dr = (date.fromisoformat(str(start_date)[:10]), date.fromisoformat(str(end_date)[:10]))
