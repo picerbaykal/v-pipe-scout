@@ -208,56 +208,101 @@ def _signal(name, blocks, ev, client, cities, start_date, end_date, default_city
                          pairs=sorted(pairs or ()))
 
 
-def false_negative_cases(name, pango_loader, markers, pvs, pairs):
-    """(cases, why): the possible false negatives of one lineage (process
-    .primer_sites.false_negatives) from the checks the page has of it, and one
-    line saying what was looked at when there is no warning."""
+MIN_WITNESS = 3      # samples that must carry the mutation under the primer
+
+
+def under_records(client, cities, d0, d1, mutations) -> list:
+    """[{mutation, dateFrom, count, coverage}], one per sample: the mutations
+    under a primer, counted wherever a read covers them, in the cities and
+    dates given. [] when nothing can be fetched. Kept for the session."""
+    if not (client and cities and d0 and d1 and mutations):
+        return []
+    from components.scanner_heatmap import _fetch_frequencies
+    dr = (date.fromisoformat(str(d0)[:10]), date.fromisoformat(str(d1)[:10]))
+    out = []
+    for city in cities:
+        df = _fetch_frequencies(client, city, dr, sorted(mutations))
+        out += df.to_dict("records") if df is not None and len(df) else []
+    return out
+
+
+def under_weekly(records) -> dict:
+    """{mutation: {week: [reads covering, reads carrying]}}. Pure."""
+    from process.assess_evidence import week_of
+    out = {}
+    for x in records or []:
+        c = out.setdefault(x.get("mutation"), {}).setdefault(week_of(x.get("dateFrom")), [0, 0])
+        c[0] += int(x.get("coverage") or 0)
+        c[1] += int(x.get("count") or 0)
+    return out
+
+
+def under_found(records, min_cov=100, present=0.05, min_hit=50) -> dict:
+    """{mutation: (samples found, samples read, median reads)}, with the
+    check's own rule for "found". Pure."""
+    acc = {}
+    for x in records or []:
+        cov, hit = int(x.get("coverage") or 0), int(x.get("count") or 0)
+        if cov < min_cov:
+            continue
+        a = acc.setdefault(x.get("mutation"), [0, []])
+        a[1].append(cov)
+        a[0] += int(hit >= min_hit and hit >= present * cov)
+    return {m: (k, len(cv), sorted(cv)[len(cv) // 2]) for m, (k, cv) in acc.items()}
+
+
+def keep_supported(cases, found, min_witness=MIN_WITNESS) -> list:
+    """The cases the samples support (2026-11-24). Where a neighbouring
+    amplicon reads the mutation under the primer, that mutation has to be
+    found on min_witness samples or more: if it is not there, the primer has
+    nothing to fail on, and the marker is missing for another reason (PJ.2.1
+    in Basel: 17156T and 17334T both under 1 %). Where no neighbour reads it,
+    the case stays: it cannot be checked. Pure."""
+    out = []
+    for c in cases or []:
+        w = read_elsewhere(c)
+        if w and not any((found or {}).get(m, (0, 0, 0))[0] >= min_witness for m, _a in w):
+            continue
+        out.append(c)
+    return out
+
+
+def primer_scope(name, pango_loader, markers, pairs, client, cities, pvs, d1) -> dict:
+    """Everything the tab says about primers for one scope: one city, or all
+    of them (cities and pvs are that scope's). {"cases": the amplicons to
+    report, "found": {mutation under a primer: (samples found, read, median
+    reads)}, "weekly": the same per week, "sites": its mutations under a
+    primer, "inserts"}. Empty without a check."""
+    out = {"cases": [], "found": {}, "weekly": {}, "sites": [], "inserts": []}
     if not pvs:
-        return [], ""
-    from process.primer_sites import false_negatives, load_primers, primer_report
+        return out
     from process.amplicons import get_inserts
-    ins = get_inserts() or None
-    prim = load_primers()
+    from process.primer_sites import false_negatives, load_primers, primer_report
+    ins, prim = get_inserts() or [], load_primers()
     if not ins or not prim:
-        return [], "Primer sites: the primer or amplicon file was not found."
+        return out
     r = primer_report(pango_loader.get_signature(name) or [], prim, ins, markers, pairs)
     try:
         from process.cooc import _check_cfg
         c = _check_cfg()
     except Exception:
         c = {}
-    seen = []
-    cases = false_negatives(r, prim, ins, pvs, int(c.get("min_cov", 100)),
-                            float(c.get("present_freq", 0.05)), int(c.get("pair_min_hit", 50)),
-                            seen=seen)
-    if cases:
-        return cases, ""
-    n_site = len(r.get("sites") or [])
-    if not seen:
-        return [], (f"Primer sites: {n_site} of {name}'s mutations lie under a primer; no ★ marker "
-                    "or specific pair depends on those amplicons alone.")
-    return [], "Primer sites: " + " · ".join(
-        f"{x['label']} (amplicon {', '.join(str(a) for a in x['amplicons'])}) found in "
-        f"{x['found']} of {x['samples']} samples" for x in seen[:6]) + "."
-
-
-def under_weekly(client, cities, d0, d1, mutations) -> dict:
-    """{mutation: {week: [reads covering, reads carrying]}} for the cities and
-    dates given: the mutations under a primer, read wherever a read covers
-    them. {} when nothing can be fetched. Kept for the session."""
-    if not (client and cities and d0 and d1 and mutations):
-        return {}
-    from components.scanner_heatmap import _fetch_frequencies
-    from process.assess_evidence import week_of
-    dr = (date.fromisoformat(str(d0)[:10]), date.fromisoformat(str(d1)[:10]))
-    out = {}
-    for city in cities:
-        df = _fetch_frequencies(client, city, dr, sorted(mutations))
-        for x in (df.to_dict("records") if df is not None and len(df) else []):
-            c = out.setdefault(x.get("mutation"), {}).setdefault(
-                week_of(x.get("dateFrom")), [0, 0])
-            c[0] += int(x.get("coverage") or 0)
-            c[1] += int(x.get("count") or 0)
+    cfg = (int(c.get("min_cov", 100)), float(c.get("present_freq", 0.05)),
+           int(c.get("pair_min_hit", 50)))
+    sites = [x for x in r.get("sites") or [] if x["reading"] != "unknown"]
+    # the mutations under a primer that another amplicon reads inside its insert
+    read_too = sorted({x["mutation"] for x in sites
+                       if any(a <= _pos(x["mutation"]) <= b and not str(n).endswith(f"_{x['amplicon']}")
+                              for n, a, b in ins)})
+    days = sorted({d for pv in pvs for d in ((pv or {}).get("per_date") or {})})
+    try:
+        recs = under_records(client, cities, days[0] if days else None, d1, read_too)
+    except Exception:
+        recs = []
+    found = under_found(recs, *cfg)
+    cases = false_negatives(r, prim, ins, pvs, *cfg)
+    out.update(cases=keep_supported(cases, found) if recs else cases, found=found,
+               weekly=under_weekly(recs), sites=sites, inserts=ins)
     return out
 
 
@@ -340,34 +385,15 @@ def evidence_html(grid, open_amps=()) -> str:
     return "<div style='overflow-x:auto'>" + "".join(h) + "</div>" + legend
 
 
-def _evidence(name, markers, pairs, by_city, pooled, pango_loader, client, d0, d1, default_city,
-              open_amps=()):
-    """Part 3: the weekly grid of one city (by_city: {city: check result}), or
-    of all the page's check results together (pooled) when it has no result
-    per city."""
+ALL_CITIES = "All cities together"
+
+
+def _evidence(name, markers, scope) -> None:
+    """Part 3: the weekly grid of one scope (primer_scope's result, with its
+    check results under "pvs")."""
     from process.assess_evidence import evidence_grid
-    from process.amplicons import get_inserts
-    from process.primer_sites import load_primers, primer_report
-    ALL = "All cities together"
-    opts = list(by_city) + ([ALL] if len(by_city) != 1 else [])
-    idx = opts.index(default_city) if default_city in opts else 0
-    # the key starts with hmc_ so the page keeps it when it restarts mid-run
-    city = st.selectbox("City", opts, index=idx, key="hmc_assess_evidence_city")
-    pvs = (list(by_city.values()) or list(pooled)) if city == ALL else [by_city[city]]
-    ins = get_inserts() or []
-    sites = primer_report(pango_loader.get_signature(name) or [], load_primers(), ins,
-                          markers, pairs).get("sites") or []
-    read_too = sorted({x["mutation"] for x in sites if x["reading"] != "unknown" and any(
-        a <= int("".join(ch for ch in x["mutation"] if ch.isdigit()) or 0) <= b
-        and not str(n).endswith(f"_{x['amplicon']}") for n, a, b in ins)})
-    days = sorted({d for pv in pvs for d in ((pv or {}).get("per_date") or {})})
-    try:
-        under = under_weekly(client, list(by_city) if city == ALL else [city],
-                             days[0] if days else d0, d1, read_too)
-    except Exception:
-        under = {}
-    grid = evidence_grid(markers, pvs, ins, sites, under)
-    pic = evidence_html(grid, open_amps)
+    grid = evidence_grid(markers, scope["pvs"], scope["inserts"], scope["sites"], scope["weekly"])
+    pic = evidence_html(grid, {a for c in scope["cases"] for a in c["amplicons"]})
     if not pic:
         st.caption("No counts to draw yet.")
         return
@@ -386,33 +412,6 @@ def read_elsewhere(case) -> list:
             if b["left"][1] < q < b["right"][0] and (m, b["amplicon"]) not in out:
                 out.append((m, b["amplicon"]))
     return out
-
-
-def neighbour_counts(client, cities, start_date, end_date, mutations) -> dict:
-    """{mutation: (samples found, samples read, median reads)} over the cities
-    and dates given, with the check's own rule for "found". {} when it cannot
-    be fetched. One small request per sample, kept for the session."""
-    if not (client and cities and start_date and end_date and mutations):
-        return {}
-    from components.scanner_heatmap import _fetch_frequencies
-    try:
-        from process.cooc import _check_cfg
-        c = _check_cfg()
-    except Exception:
-        c = {}
-    min_cov, present, min_hit = (int(c.get("min_cov", 100)), float(c.get("present_freq", 0.05)),
-                                 int(c.get("pair_min_hit", 50)))
-    dr = (date.fromisoformat(str(start_date)[:10]), date.fromisoformat(str(end_date)[:10]))
-    acc = {m: [0, []] for m in mutations}
-    for city in cities:
-        df = _fetch_frequencies(client, city, dr, sorted(mutations))
-        for x in (df.to_dict("records") if df is not None and len(df) else []):
-            cov, hit = int(x.get("coverage") or 0), int(x.get("count") or 0)
-            if x.get("mutation") not in acc or cov < min_cov:
-                continue
-            acc[x["mutation"]][1].append(cov)
-            acc[x["mutation"]][0] += int(hit >= min_hit and hit >= present * cov)
-    return {m: (k, len(cv), sorted(cv)[len(cv) // 2]) for m, (k, cv) in acc.items() if cv}
 
 
 def warning_lines(name, case, elsewhere=None) -> list:
@@ -584,10 +583,24 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
     pairs = set()
     for _pv in pvs:
         pairs |= pairs_from(_pv)
-    try:
-        cases, why = false_negative_cases(pick, pango_loader, r.get("markers") or [], pvs, pairs)
-    except Exception as e:                          # never break the view
-        cases, why = [], f"Primer sites: could not be checked ({e})."
+    by_city = {c: x for c, x in (own_check.get("raw") or {}).items() if x and x.get("per_date")}
+    _mk = r.get("markers") or []
+
+    def _scope(city):
+        """The primer view of one city, or of all of them."""
+        whole = city == ALL_CITIES
+        sp = (list(by_city.values()) or pvs) if whole else [by_city[city]]
+        try:
+            sc = primer_scope(pick, pango_loader, _mk, pairs, client,
+                              (list(by_city) or cities) if whole else [city], sp, end_date)
+        except Exception as e:                      # never break the view
+            sc = {"cases": [], "found": {}, "weekly": {}, "sites": [], "inserts": [],
+                  "error": str(e)}
+        sc["pvs"] = sp
+        return sc
+
+    overall = _scope(ALL_CITIES)
+    cases = overall["cases"]
 
     def _head(n, title, question):
         st.markdown(f"<div style='font-size:16px;font-weight:600;margin:18px 0 4px'>{n} · {title}"
@@ -618,17 +631,13 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
                        pango_parent=pango_parent)
 
     # under the verdict: a marker or pair that is never found, on an amplicon
-    # whose primer carries another mutation of the lineage
-    if why:
-        st.caption(why)
+    # whose primer carries another mutation of the lineage that is in the
+    # samples. All cities together here; part 3 says it per city.
+    if overall.get("error"):
+        st.caption(f"Primer sites: could not be checked ({overall['error']}).")
     for case in cases:
-        try:                                        # the same mutation, on the neighbour
-            other = neighbour_counts(client, cities, start_date, end_date,
-                                     [m for m, _a in read_elsewhere(case)])
-        except Exception:
-            other = {}
-        lines = warning_lines(pick, case, other)
-        st.warning(lines[0].replace("**", "") + " · see part 3")
+        lines = warning_lines(pick, case, overall["found"])
+        st.warning(lines[0].replace("**", "") + " · all cities together · see part 3")
         with st.expander("Counts and where on the amplicon · amplicon "
                          + ", ".join(str(a) for a in case["amplicons"]), expanded=False):
             st.markdown("  \n".join(lines[1:]))
@@ -637,12 +646,13 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
                 st.markdown(pic, unsafe_allow_html=True)
 
     _head(3, "The evidence", "What is the verdict based on?")
-    by_city = {c: x for c, x in (own_check.get("raw") or {}).items() if x and x.get("per_date")}
     if by_city or pvs:
+        opts = [ALL_CITIES] + list(by_city)
+        # the key starts with hmc_ so the page keeps it when it restarts mid-run
+        city = st.selectbox("City", opts, index=0, key=f"hmc_assess_evidence_city_{pick}")
+        scope = overall if city == ALL_CITIES else _scope(city)
         try:
-            _evidence(pick, r.get("markers") or [], pairs, by_city, pvs, pango_loader, client,
-                      start_date, end_date, default_city,
-                      open_amps={a for c in cases for a in c["amplicons"]})
+            _evidence(pick, _mk, scope)
         except Exception as e:                      # never break the view
             st.caption(f"(weekly view unavailable: {e})")
     else:

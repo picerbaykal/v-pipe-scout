@@ -1197,10 +1197,14 @@ def _mut_grid(v, per_city, cities):
             "look like the lineage nearby; hover for reads)</span></div>" + t1 + t2)
 
 
-def _detail_row(gid, v, per_city, cities, sel, n_cols, found=False, clin=None, parent=None):
+def _detail_row(gid, v, per_city, cities, sel, n_cols, found=False, clin=None, parent=None,
+                tables=True):
     """The row's details (2026-10-27, reworked as mocked): links, one column
     per week (wastewater, Europe / World clinical, each city's samples), its
-    coocs seen per city, its mutations × city."""
+    coocs seen per city, its mutations × city. tables=False leaves the two
+    tables out: on step 4, Assess, this is the recap (where and when it is
+    seen, next to the clinical sequences), and part 3 there shows the counts
+    per mutation."""
     ds = per_city.get(sel) or {}
     own = [m for m in (next((d.get("own") for d in per_city.values() if d and d.get("own")), None)
                        or [x.get("marker") for x in ds.get("detail") or []]) if m]
@@ -1208,12 +1212,13 @@ def _detail_row(gid, v, per_city, cities, sel, n_cols, found=False, clin=None, p
              + (_clin_links(own[:12]) + " · " if own else "")
              + _ext(_ww_link(v, sel), f"wastewater, {city_name(sel)} (GenSpectrum)",
                     "mutation heatmaps of the lineage and its sublineages")
-             + "<span class='dim'> · each mutation per week: step 4, Assess</span></div>")
+             + ("" if not tables else
+                "<span class='dim'> · each mutation per week: step 4, Assess</span>") + "</div>")
     al, ct = _absent_line(per_city), _counted_text(per_city, cities)
     allc = (("<div style='font-size:12.5px;margin:6px 0;white-space:normal;max-width:900px'><b>All cities</b> · "
              + " · ".join(_e(x) for x in (ct, al) if x) + "</div>") if (al or ct) else "")
-    body = (links + _week_block(v, per_city, cities, clin, parent) + allc
-            + _cooc_table(per_city, cities) + _mut_grid(v, per_city, cities))
+    tables = _cooc_table(per_city, cities) + _mut_grid(v, per_city, cities) if tables else ""
+    body = links + _week_block(v, per_city, cities, clin, parent) + allc + tables
     return f"<tr class='dt g-{gid} hid'><td colspan='{n_cols}'>{body}</td></tr>"
 
 
@@ -3237,7 +3242,8 @@ def investigate_view(v, judged, cities, sel, in_panel=False, current_panel=(),
     det = ""
     if any((x or {}).get("timeline") for x in pc.values()):
         det = _detail_row("det-inv", v, pc, cities, sel, n_cols, found=not in_panel,
-                          clin=clinical, parent=pango_parent).replace(" hid'", "'", 1)
+                          clin=clinical, parent=pango_parent,
+                          tables=False).replace(" hid'", "'", 1)
     return (CSS + _frames_note({v: {"weekly": wk}} if wk else {}, {}, dates)
             + f"<div class='vtw'><table class='vt'><thead>{head}</thead>"
               f"<tbody>{row}{det}</tbody></table></div>")
