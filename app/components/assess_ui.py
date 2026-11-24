@@ -1,25 +1,26 @@
 """components/assess_ui.py
 
 'Assess one lineage' (2026-11-20): step 4 of the page. One picker, and for the
-lineage picked, everything the page knows about it, in the order of the
-questions:
+lineage picked, what the page knows about it, in the order of an assessment
+(2026-11-24):
 
-  1 · Is it in the data?    "Check in data": the worker reads it in the run's
-                            cities; drawn as one row of the tree, with the
-                            tree's rules, its details open
-  2 · Its signal per week   the co-occurrence and mutation heatmaps, one city
-                            (folded: opened when one wants to look closer)
-  3 · What the tree says    its ★ markers, where it belongs, near-identical
-                            lineages, and how its markers were chosen
-
-Under part 1, a warning when a ★ marker or specific pair of the lineage is never
-found and a primer of its amplicon carries another of its mutations: a
-possible false negative (process/primer_sites.py), with a sketch behind
-"Show where".
+  1 · What we look for   its ★ markers, where it belongs, near-identical
+                         lineages; how its markers were chosen, folded
+  2 · Is it there?       "Check in data": the worker reads it in the run's
+                         cities; drawn as one row of the tree, with the tree's
+                         rules. Under it, a marker or specific pair that is
+                         never found on an amplicon whose primer carries
+                         another mutation of the lineage (process/
+                         primer_sites.py), with a sketch
+  3 · The evidence       per week, the share of reads of its markers and
+                         co-occurrences, by amplicon, with the primers that
+                         carry one of its mutations marked (process/
+                         assess_evidence.py); the reads of one region, folded
+  4 · Decide             add it to the panel, offered when it is confirmed
 
 Until then these were two tabs with a picker each, "Investigate a variant"
-(components/variant_explorer_ui.py: 3 and 1) and "Signal over time"
-(components/signal_over_time_ui.py: 2), under "Look-up". Their pieces are used
+(components/variant_explorer_ui.py: 1 and 2) and "Signal over time"
+(components/signal_over_time_ui.py: 3), under "Look-up". Their pieces are used
 here unchanged, so every answer is the one those tabs gave.
 
 The picker lists the deep scan's lineages first (most reads first), then the
@@ -85,6 +86,36 @@ def pairs_from(pv) -> set:
     return out
 
 
+def by_amplicon(blocks, inserts):
+    """Each region cut where its mutations leave an amplicon (2026-11-24).
+
+    A region groups mutations that lie close together, but a read comes from
+    one amplicon, so a co-occurrence table over two amplicons has no read to
+    show (PJ.2.1: 17156T on amplicon 55 with 17334T and 17410T on amplicon 56:
+    "no read covers all of these positions"). The mutations go to the amplicon
+    that holds most of them, then the rest likewise; one outside every insert
+    stays alone. inserts: [(name, start, end)]; without them, unchanged. Pure."""
+    if not inserts:
+        return list(blocks or [])
+    out = []
+    for b in blocks or []:
+        left = sorted(b.get("discriminating") or [], key=_pos)
+        groups = []
+        while left:
+            best = max(([m for m in left if a <= _pos(m) <= e] for _n, a, e in inserts),
+                       key=len, default=[])
+            best = best or [left[0]]
+            groups.append(best)
+            left = [m for m in left if m not in best]
+        if len(groups) <= 1:
+            out.append(b)
+            continue
+        star = b.get("mut_star") or {}
+        for g in sorted(groups, key=lambda g: _pos(g[0])):
+            out.append({**b, "discriminating": g, "mut_star": {m: star.get(m, False) for m in g}})
+    return out
+
+
 def split_blocks(blocks, pairs=None, member=""):
     """(regions to show, regions held back) for the heatmaps (2026-11-20).
 
@@ -144,6 +175,11 @@ def _signal(name, blocks, ev, client, cities, start_date, end_date, default_city
     if not b_all:
         st.caption(f"{name} has no ★ marker: nothing specific to show.")
         return
+    try:                                            # one amplicon per region
+        from process.amplicons import get_inserts
+        b_all = by_amplicon(b_all, get_inserts())
+    except Exception:
+        pass
     # the regions the assessment rests on; the rest behind a switch
     b, held = split_blocks(b_all, pairs, name)
     n_drop = max(0, len(b_all) - len(b) - len(held))
@@ -205,14 +241,166 @@ def false_negative_cases(name, pango_loader, markers, pvs, pairs):
         f"{x['found']} of {x['samples']} samples" for x in seen[:6]) + "."
 
 
-def warning_lines(name, case) -> list:
-    """The warning of one amplicon, line by line. Pure."""
+def under_weekly(client, cities, d0, d1, mutations) -> dict:
+    """{mutation: {week: [reads covering, reads carrying]}} for the cities and
+    dates given: the mutations under a primer, read wherever a read covers
+    them. {} when nothing can be fetched. Kept for the session."""
+    if not (client and cities and d0 and d1 and mutations):
+        return {}
+    from components.scanner_heatmap import _fetch_frequencies
+    from process.assess_evidence import week_of
+    dr = (date.fromisoformat(str(d0)[:10]), date.fromisoformat(str(d1)[:10]))
+    out = {}
+    for city in cities:
+        df = _fetch_frequencies(client, city, dr, sorted(mutations))
+        for x in (df.to_dict("records") if df is not None and len(df) else []):
+            c = out.setdefault(x.get("mutation"), {}).setdefault(
+                week_of(x.get("dateFrom")), [0, 0])
+            c[0] += int(x.get("coverage") or 0)
+            c[1] += int(x.get("count") or 0)
+    return out
+
+
+def evidence_html(grid) -> str:
+    """The weekly grid (process.assess_evidence.evidence_grid) as a heatmap:
+    one row per marker, co-occurrence or mutation under a primer, grouped by
+    amplicon; the cell holds the share of reads in %. Pure."""
+    weeks = grid.get("weeks") or []
+    if not weeks or not grid.get("groups"):
+        return ""
+    cols = f"grid-template-columns:280px repeat({len(weeks)},minmax(34px,1fr));"
+    h = [f"<div style='display:grid;{cols}gap:2px;font-size:11px;min-width:{280 + 38 * len(weeks)}px'>",
+         "<div></div>"]
+    for w in weeks:
+        d = date.fromisoformat(w)
+        h.append(f"<div style='text-align:center;color:#6b7280'>{d.day} {d.strftime('%b')}</div>")
+    for g in grid["groups"]:
+        if g["primer"]:
+            h.append("<div style='grid-column:1/-1;font-size:12px;color:#b91c1c;padding:7px 0 1px'>"
+                     f"⚠ amplicon {g['amplicon']} · " + " · ".join(g["primer"]) + "</div>")
+        else:
+            h.append("<div style='grid-column:1/-1;font-size:12px;color:#6b7280;padding:7px 0 1px'>"
+                     f"amplicon {g['amplicon']}</div>")
+        for r in g["rows"]:
+            pre = "🔗 " if r["kind"] in ("pair", "specific") else ""
+            note = (f" <span style='font-family:inherit;font-size:11px;color:#6b7280'>{r['note']}"
+                    "</span>") if r["note"] else ""
+            h.append("<div style='font:12px ui-monospace,Menlo,monospace;padding:3px 6px 3px 10px;"
+                     f"white-space:nowrap;overflow:hidden;text-overflow:ellipsis'>{pre}{r['label']}"
+                     f"{note}</div>")
+            for v, n in zip(r["cells"], r["reads"]):
+                if v is None:
+                    h.append("<div title='" + f"{n:,} reads" + "' style='height:20px;border-radius:3px;"
+                             "border:1px dashed #d1d5db;color:#9ca3af;display:flex;align-items:center;"
+                             "justify-content:center'>–</div>")
+                    continue
+                a = max(0.04, min(1.0, v / 100.0))
+                txt = f"{v:.0f}" if v >= 1 or v == 0 else "<1"
+                h.append(f"<div title='{v} % of {n:,} reads' style='height:20px;border-radius:3px;"
+                         f"background:rgba(24,95,165,{a:.2f});color:{'#fff' if v > 60 else '#111827'};"
+                         f"display:flex;align-items:center;justify-content:center'>{txt}</div>")
+        if g.get("more"):
+            h.append("<div style='grid-column:1/-1;font-size:12px;color:#9ca3af;padding-left:10px'>"
+                     f"+ {g['more']} more co-occurrence{'s' if g['more'] != 1 else ''}</div>")
+    h.append("</div>")
+    legend = ("<div style='display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12px;"
+              "color:#6b7280;flex-wrap:wrap'><span>0 %</span><span style='display:inline-block;"
+              "width:120px;height:10px;border-radius:3px;background:linear-gradient(90deg,"
+              "rgba(24,95,165,0.04),rgba(24,95,165,1))'></span><span>100 %</span>"
+              "<span style='margin-left:10px;display:inline-block;width:22px;height:12px;"
+              "border-radius:3px;border:1px dashed #d1d5db'></span><span>under 100 reads</span>"
+              "<span style='margin-left:10px'>🔗 both on the same reads</span></div>")
+    return "<div style='overflow-x:auto'>" + "".join(h) + "</div>" + legend
+
+
+def _evidence(name, markers, pairs, by_city, pooled, pango_loader, client, d0, d1, default_city):
+    """Part 3: the weekly grid of one city (by_city: {city: check result}), or
+    of all the page's check results together (pooled) when it has no result
+    per city."""
+    from process.assess_evidence import evidence_grid
+    from process.amplicons import get_inserts
+    from process.primer_sites import load_primers, primer_report
+    ALL = "All cities together"
+    opts = list(by_city) + ([ALL] if len(by_city) != 1 else [])
+    idx = opts.index(default_city) if default_city in opts else 0
+    # the key starts with hmc_ so the page keeps it when it restarts mid-run
+    city = st.selectbox("City", opts, index=idx, key="hmc_assess_evidence_city")
+    pvs = (list(by_city.values()) or list(pooled)) if city == ALL else [by_city[city]]
+    ins = get_inserts() or []
+    sites = primer_report(pango_loader.get_signature(name) or [], load_primers(), ins,
+                          markers, pairs).get("sites") or []
+    read_too = sorted({x["mutation"] for x in sites if x["reading"] != "unknown" and any(
+        a <= int("".join(ch for ch in x["mutation"] if ch.isdigit()) or 0) <= b
+        and not str(n).endswith(f"_{x['amplicon']}") for n, a, b in ins)})
+    days = sorted({d for pv in pvs for d in ((pv or {}).get("per_date") or {})})
+    try:
+        under = under_weekly(client, list(by_city) if city == ALL else [city],
+                             days[0] if days else d0, d1, read_too)
+    except Exception:
+        under = {}
+    grid = evidence_grid(markers, pvs, ins, sites, under)
+    pic = evidence_html(grid)
+    if not pic:
+        st.caption("No counts to draw yet.")
+        return
+    st.caption("Share of reads per week, in %: ★ markers, co-occurrences, and under a marked "
+               "amplicon the mutation that sits on its primer.")
+    st.markdown(pic, unsafe_allow_html=True)
+
+
+def read_elsewhere(case) -> list:
+    """[(mutation, amplicon)]: the mutations under the primer that a
+    neighbouring amplicon reads inside its insert. Pure."""
+    sk = case.get("sketch") or {}
+    out = []
+    for m, q in sk.get("under") or []:
+        for b in sk.get("neighbours") or []:
+            if b["left"][1] < q < b["right"][0] and (m, b["amplicon"]) not in out:
+                out.append((m, b["amplicon"]))
+    return out
+
+
+def neighbour_counts(client, cities, start_date, end_date, mutations) -> dict:
+    """{mutation: (samples found, samples read, median reads)} over the cities
+    and dates given, with the check's own rule for "found". {} when it cannot
+    be fetched. One small request per sample, kept for the session."""
+    if not (client and cities and start_date and end_date and mutations):
+        return {}
+    from components.scanner_heatmap import _fetch_frequencies
+    try:
+        from process.cooc import _check_cfg
+        c = _check_cfg()
+    except Exception:
+        c = {}
+    min_cov, present, min_hit = (int(c.get("min_cov", 100)), float(c.get("present_freq", 0.05)),
+                                 int(c.get("pair_min_hit", 50)))
+    dr = (date.fromisoformat(str(start_date)[:10]), date.fromisoformat(str(end_date)[:10]))
+    acc = {m: [0, []] for m in mutations}
+    for city in cities:
+        df = _fetch_frequencies(client, city, dr, sorted(mutations))
+        for x in (df.to_dict("records") if df is not None and len(df) else []):
+            cov, hit = int(x.get("coverage") or 0), int(x.get("count") or 0)
+            if x.get("mutation") not in acc or cov < min_cov:
+                continue
+            acc[x["mutation"]][1].append(cov)
+            acc[x["mutation"]][0] += int(hit >= min_hit and hit >= present * cov)
+    return {m: (k, len(cv), sorted(cv)[len(cv) // 2]) for m, (k, cv) in acc.items() if cv}
+
+
+def warning_lines(name, case, elsewhere=None) -> list:
+    """The warning of one amplicon, line by line: counts and positions only
+    (2026-11-24: no sentence that reads them for the user). Pure."""
     amps = case["amplicons"]
-    out = [f"**False negative possible · amplicon{'s' if len(amps) > 1 else ''} "
-           + ", ".join(str(a) for a in amps) + "**"]
+    n_m = sum(1 for it in case["items"] if not it["pair"])
+    n_p = len(case["items"]) - n_m
+    what = " and ".join(x for x in (
+        f"marker{'s' if n_m > 1 else ''}" if n_m else "",
+        f"specific pair{'s' if n_p > 1 else ''}" if n_p else "") if x)
+    out = [f"**Amplicon{'s' if len(amps) > 1 else ''} " + ", ".join(str(a) for a in amps)
+           + f" · {what} not found, primer carries a mutation**"]
     for it in case["items"]:
         out.append(f"{it['label']}{' together' if it['pair'] else ''}: found in 0 of "
-                   f"{it['samples']} samples")
+                   f"{it['samples']} samples · median {it['reads']:,} reads there")
     by = {}
     for x in case["sites"]:
         by.setdefault(x["primer"], []).append(
@@ -221,8 +409,11 @@ def warning_lines(name, case) -> list:
                                     "from its tip") + ")")
     for pr, ms in by.items():
         out.append(f"{pr} carries {', '.join(ms)} of {name}")
-    out.append(f"Amplicon{'s' if len(amps) > 1 else ''} {', '.join(str(a) for a in amps)} "
-               f"{'have' if len(amps) > 1 else 'has'} reads, but possibly none from {name}")
+    for m, amp in read_elsewhere(case):
+        if m in (elsewhere or {}):
+            k, n, med = elsewhere[m]
+            out.append(f"{m}, read by amplicon {amp}: found in {k} of {n} samples · "
+                       f"median {med:,} reads there")
     return out
 
 
@@ -358,8 +549,10 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
         pvs = list(checks_of(pick) or []) if checks_of else []
     except Exception:
         pvs = []
-    pvs += [x for x in ((st.session_state.get(f"{key_prefix}_check") or {}).get("raw")
-                        or {}).values() if x]
+    own_check = st.session_state.get(f"{key_prefix}_check") or {}
+    if (own_check.get("sig") or (None, None))[1] != pick:    # a check of another lineage
+        own_check = {}
+    pvs += [x for x in (own_check.get("raw") or {}).values() if x]
     pairs = set()
     for _pv in pvs:
         pairs |= pairs_from(_pv)
@@ -368,46 +561,81 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
     except Exception as e:                          # never break the view
         cases, why = [], f"Primer sites: could not be checked ({e})."
 
-    st.markdown("##### 1 · Is it in the data?")
-    if not r["detectable"]:
-        st.caption(f"{pick} has no ★ marker: every mutation it has is shared with another panel "
-                   "lineage or common outside its family, so reads cannot tell it apart. It "
-                   "cannot be checked.")
-    elif not (cities and start_date and end_date and celery_app):
-        st.warning("To check it in the data, select **cities** and **dates** on the left "
-                   "(after ▶ Run: wait for the panel check to finish).")
-    else:
-        st.caption("The worker reads it in each city (and 7 weeks back, for the weeks squares); "
-                   "the page judges it with the tree's rules and draws it as a tree row. For a "
-                   "lineage already in the tree this is the same answer.")
-        _check_section(pick, panel, cities, start_date, end_date, celery_app, key_prefix,
-                       pango_loader=pango_loader, quality=quality, clinical=clinical,
-                       pango_parent=pango_parent)
+    def _head(n, title, question):
+        st.markdown(f"<div style='font-size:16px;font-weight:600;margin:18px 0 4px'>{n} · {title}"
+                    f"<span style='font-size:13px;font-weight:400;color:#9ca3af;margin-left:8px'>"
+                    f"{question}</span></div>", unsafe_allow_html=True)
 
-    # next to the check's answer (2026-11-20): a marker or pair that is never
-    # found, on an amplicon whose primer carries another mutation of the lineage
-    if why:
-        st.caption(why)
-    for case in cases:
-        st.warning("  \n".join(warning_lines(pick, case)))
-        pic = sketch_html(case.get("sketch"))
-        if pic:
-            with st.expander("Show where · amplicon "
-                             + ", ".join(str(a) for a in case["amplicons"]), expanded=False):
-                st.markdown(pic, unsafe_allow_html=True)
-
-    # folded (2026-11-20): the heatmaps are for looking closer, the answer is
-    # part 1. Each region inside still loads only when switched on.
-    st.markdown("##### 2 · Its signal per week")
-    with st.expander("Show the heatmaps", expanded=False):
-        _signal(pick,
-                lambda c: (blocks_by.get(c) or {}).get(pick) or marker_blocks(pick, pango_loader, panel),
-                lambda c: (days_by.get(c) or {}).get(pick),
-                client, cities, start_date, end_date, default_city, key_prefix, pairs=pairs)
-
-    st.markdown("##### 3 · What the tree says")
+    # the tab follows the questions of an assessment (2026-11-24): what is
+    # looked for, the verdict, what it rests on, what to do with it
+    _head(1, "What we look for", "What makes it recognisable?")
     _facts(r, pango_loader)
     try:
         _funnel(pick, pango_loader, panel)
     except Exception as e:                          # never break the view
         st.caption(f"(marker steps unavailable: {e})")
+
+    _head(2, "Is it there?", "The verdict")
+    if not r["detectable"]:
+        st.caption(f"{pick} has no ★ marker: every mutation it has is shared with another panel "
+                   "lineage or common outside its family, so reads cannot tell it apart. It "
+                   "cannot be checked.")
+        return
+    if not (cities and start_date and end_date and celery_app):
+        st.warning("To check it in the data, select **cities** and **dates** on the left "
+                   "(after ▶ Run: wait for the panel check to finish).")
+    else:
+        _check_section(pick, panel, cities, start_date, end_date, celery_app, key_prefix,
+                       pango_loader=pango_loader, quality=quality, clinical=clinical,
+                       pango_parent=pango_parent)
+
+    # under the verdict: a marker or pair that is never found, on an amplicon
+    # whose primer carries another mutation of the lineage
+    if why:
+        st.caption(why)
+    for case in cases:
+        try:                                        # the same mutation, on the neighbour
+            other = neighbour_counts(client, cities, start_date, end_date,
+                                     [m for m, _a in read_elsewhere(case)])
+        except Exception:
+            other = {}
+        lines = warning_lines(pick, case, other)
+        st.warning(lines[0].replace("**", "") + " · see part 3")
+        with st.expander("Counts and where on the amplicon · amplicon "
+                         + ", ".join(str(a) for a in case["amplicons"]), expanded=False):
+            st.markdown("  \n".join(lines[1:]))
+            pic = sketch_html(case.get("sketch"))
+            if pic:
+                st.markdown(pic, unsafe_allow_html=True)
+
+    _head(3, "The evidence", "What is the verdict based on?")
+    by_city = {c: x for c, x in (own_check.get("raw") or {}).items() if x and x.get("per_date")}
+    if by_city or pvs:
+        try:
+            _evidence(pick, r.get("markers") or [], pairs, by_city, pvs, pango_loader, client,
+                      start_date, end_date, default_city)
+        except Exception as e:                      # never break the view
+            st.caption(f"(weekly view unavailable: {e})")
+    else:
+        st.caption("Drawn once the lineage has been checked (part 2).")
+    # each region inside loads only when switched on
+    with st.expander("The reads of one region · heatmaps per week, one city", expanded=False):
+        _signal(pick,
+                lambda c: (blocks_by.get(c) or {}).get(pick) or marker_blocks(pick, pango_loader, panel),
+                lambda c: (days_by.get(c) or {}).get(pick),
+                client, cities, start_date, end_date, default_city, key_prefix, pairs=pairs)
+
+    _head(4, "Decide", "What to do with it")
+    grade = (own_check.get("judged") or {}).get("grade")
+    if r["in_panel"]:
+        st.caption(f"{pick} is in your panel.")
+    elif grade is None:
+        st.caption("No verdict yet: check it in part 2.")
+    elif not (grade or {}).get("confirmed"):
+        st.caption(f"{pick} is not confirmed (2 well-covered cities and 2 weeks are needed), so "
+                   "adding it is not offered.")
+    else:
+        if st.button(f"Add {pick} to the panel", key=f"{key_prefix}_add"):
+            st.session_state[f"acooc_add_variant_pending_{pick}"] = pick
+            st.rerun()
+        st.caption("Then run again to see its share (step 2).")

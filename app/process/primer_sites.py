@@ -199,13 +199,14 @@ def false_negatives(r: dict, primers: List[dict], inserts, pvs, min_cov: int = 1
     not ({label, amplicons, found, samples}), for the line that says why
     there is no warning.
 
-    Returns [{amplicons: [int], items: [{label, pair, positions, samples}],
+    Returns [{amplicons: [int], items: [{label, pair, positions, samples, reads:
+    the median reads covering it in those samples}],
     sites: [{primer, mutation, from_3p}], sketch: {main, hit, items, under,
     neighbours} or None}]. Pure."""
     ins = {_amp_no(n): (a, b) for n, a, b in (inserts or [])}
 
     def count(key):
-        k = n = 0
+        k, covs = 0, []
         for pv in pvs or []:
             for cells in ((pv or {}).get("per_date") or {}).values():
                 x = (cells or {}).get(key)
@@ -214,15 +215,16 @@ def false_negatives(r: dict, primers: List[dict], inserts, pvs, min_cov: int = 1
                 cov, hit = int(x[0] or 0), int(x[1] or 0)
                 if cov < min_cov:
                     continue
-                n += 1
+                covs.append(cov)
                 k += int(hit >= min_hit and hit >= present * cov)
-        return k, n
+        covs.sort()
+        return k, len(covs), (covs[len(covs) // 2] if covs else 0)
 
     groups: Dict[tuple, List[dict]] = {}
     for b in r.get("blind") or []:
         if not (b["marker"] or b.get("pair")):
             continue
-        k, n = count(b["mutation"])
+        k, n, med = count(b["mutation"])
         if seen is not None:
             seen.append({"label": (" + ".join(b["mutation"].split("+")) if b.get("pair")
                                    else f"{b['mutation']} ★"),
@@ -232,7 +234,8 @@ def false_negatives(r: dict, primers: List[dict], inserts, pvs, min_cov: int = 1
         ms = b["mutation"].split("+")
         groups.setdefault(tuple(b["amplicons"]), []).append(
             {"label": " + ".join(ms) if b.get("pair") else f"{b['mutation']} ★",
-             "pair": bool(b.get("pair")), "positions": [_pos(m) for m in ms], "samples": n})
+             "pair": bool(b.get("pair")), "positions": [_pos(m) for m in ms], "samples": n,
+             "reads": med})
     out = []
     for amps in sorted(groups):
         sites = [{"primer": x["primer"], "mutation": x["mutation"], "from_3p": x["from_3p"],
