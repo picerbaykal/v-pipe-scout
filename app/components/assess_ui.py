@@ -8,11 +8,14 @@ questions:
                             cities; drawn as one row of the tree, with the
                             tree's rules, its details open
   2 · Its signal per week   the co-occurrence and mutation heatmaps, one city
+                            (folded: opened when one wants to look closer)
   3 · What the tree says    its ★ markers, where it belongs, near-identical
                             lineages, and how its markers were chosen
-  4 · Primer sites          its mutations under a primer of the amplicon
-                            scheme, and what that can hide (process/
-                            primer_sites.py); needs no data
+
+Under part 1, a warning when a ★ marker or specific pair of the lineage is never
+found and a primer of its amplicon carries another of its mutations: a
+possible false negative (process/primer_sites.py), with a sketch behind
+"Show where".
 
 Until then these were two tabs with a picker each, "Investigate a variant"
 (components/variant_explorer_ui.py: 3 and 1) and "Signal over time"
@@ -169,48 +172,123 @@ def _signal(name, blocks, ev, client, cities, start_date, end_date, default_city
                          pairs=sorted(pairs or ()))
 
 
-def observed_from(pvs) -> dict:
-    """{mutation: (reads carrying it, reads covering it)} summed over every
-    sample of the check results given ({per_date: {date: {mutation: [covering,
-    carrying, ...]}}}); pair cells left out. Pure."""
-    out = {}
-    for pv in pvs or []:
-        for cells in ((pv or {}).get("per_date") or {}).values():
-            for k, x in (cells or {}).items():
-                if "+" in str(k) or not x or len(x) < 2:
-                    continue
-                h, c = out.get(k, (0, 0))
-                out[k] = (h + int(x[1] or 0), c + int(x[0] or 0))
+def false_negative_cases(name, pango_loader, markers, pvs, pairs):
+    """(cases, why): the possible false negatives of one lineage (process
+    .primer_sites.false_negatives) from the checks the page has of it, and one
+    line saying what was looked at when there is no warning."""
+    if not pvs:
+        return [], ""
+    from process.primer_sites import false_negatives, load_primers, primer_report
+    from process.amplicons import get_inserts
+    ins = get_inserts() or None
+    prim = load_primers()
+    if not ins or not prim:
+        return [], "Primer sites: the primer or amplicon file was not found."
+    r = primer_report(pango_loader.get_signature(name) or [], prim, ins, markers, pairs)
+    try:
+        from process.cooc import _check_cfg
+        c = _check_cfg()
+    except Exception:
+        c = {}
+    seen = []
+    cases = false_negatives(r, prim, ins, pvs, int(c.get("min_cov", 100)),
+                            float(c.get("present_freq", 0.05)), int(c.get("pair_min_hit", 50)),
+                            seen=seen)
+    if cases:
+        return cases, ""
+    n_site = len(r.get("sites") or [])
+    if not seen:
+        return [], (f"Primer sites: {n_site} of {name}'s mutations lie under a primer; no ★ marker "
+                    "or specific pair depends on those amplicons alone.")
+    return [], "Primer sites: " + " · ".join(
+        f"{x['label']} (amplicon {', '.join(str(a) for a in x['amplicons'])}) found in "
+        f"{x['found']} of {x['samples']} samples" for x in seen[:6]) + "."
+
+
+def warning_lines(name, case) -> list:
+    """The warning of one amplicon, line by line. Pure."""
+    amps = case["amplicons"]
+    out = [f"**False negative possible · amplicon{'s' if len(amps) > 1 else ''} "
+           + ", ".join(str(a) for a in amps) + "**"]
+    for it in case["items"]:
+        out.append(f"{it['label']}{' together' if it['pair'] else ''}: found in 0 of "
+                   f"{it['samples']} samples")
+    by = {}
+    for x in case["sites"]:
+        by.setdefault(x["primer"], []).append(
+            f"{x['mutation']} (" + ("on its tip" if x["from_3p"] == 0 else
+                                    f"{x['from_3p']} base{'s' if x['from_3p'] != 1 else ''} "
+                                    "from its tip") + ")")
+    for pr, ms in by.items():
+        out.append(f"{pr} carries {', '.join(ms)} of {name}")
+    out.append(f"Amplicon{'s' if len(amps) > 1 else ''} {', '.join(str(a) for a in amps)} "
+               f"{'have' if len(amps) > 1 else 'has'} reads, but possibly none from {name}")
     return out
 
 
-def _primers(name, pango_loader, markers, pvs):
-    """Part 4, folded: the lineage's mutations under primers. The fold's title
-    is the answer in one line."""
-    from process.primer_sites import load_primers, primer_report, report_lines
-    try:
-        from process.amplicons import get_inserts
-        ins = get_inserts() or None
-    except Exception:
-        ins = None
-    r = primer_report(pango_loader.get_signature(name) or [], load_primers(), ins, markers)
-    L = report_lines(name, r, observed_from(pvs))
-    with st.expander(f"4 · Primer sites · {L['headline']}", expanded=False):
-        st.caption("Could the amplicon scheme (ARTIC v5.4.2) fail to copy this lineage somewhere? "
-                   "A mutation inside a primer's binding site can keep the primer from binding, "
-                   "so that amplicon is not copied for this lineage. The other lineages still "
-                   "fill it, so its coverage looks normal and the data cannot show the loss. "
-                   "Read from the Pango tree and the primer positions; a prediction.")
-        for x in L["verdict"]:
-            st.markdown(x)
-        if L["table"]:
-            st.markdown("**Its mutations under a primer**")
-            st.markdown(L["table"])
-        if L["hidden"]:
-            st.markdown("**What a loss would hide**")
-            st.markdown(L["hidden"])
-        for x in L["notes"]:
-            st.caption(x)
+def sketch_html(sk) -> str:
+    """The amplicon of one warning, to scale: its two primers (red: the one
+    carrying a mutation of the lineage, named under it), the marker or pair
+    above the bar, and under it each neighbouring amplicon that reads the
+    mutation under the primer (dot). Pure."""
+    if not sk:
+        return ""
+    boxes = [sk["main"]] + list(sk["neighbours"])
+    lo, hi = min(b["start"] for b in boxes), max(b["end"] for b in boxes)
+    span = max(1, hi - lo + 1)
+    pc = lambda q: 100.0 * (q - lo) / span                                    # noqa: E731
+    lab = ("position:absolute;transform:translateX(-50%);white-space:nowrap;"
+           "font:12px ui-monospace,Menlo,monospace;color:#111827;")
+
+    def bar(b, top, hit=()):
+        h = [f"<div style='position:absolute;left:{pc(b['start']):.2f}%;"
+             f"width:{pc(b['end'] + 1) - pc(b['start']):.2f}%;top:{top}px;height:14px;"
+             "background:#e5e7eb;border-radius:4px'></div>"]
+        for side in ("LEFT", "RIGHT"):
+            s, e = b[side.lower()]
+            h.append(f"<div style='position:absolute;left:{pc(s):.2f}%;"
+                     f"width:{pc(e + 1) - pc(s):.2f}%;top:{top}px;height:14px;border-radius:4px;"
+                     f"background:{'#dc2626' if side in hit else '#6b7280'}'></div>")
+        return h
+
+    def row(name, inner, height):
+        return ("<div style='display:flex;align-items:flex-start'>"
+                f"<div style='flex:none;width:96px;font-size:12px;color:#6b7280;"
+                f"padding-top:{height[1]}px'>{name}</div>"
+                f"<div style='flex:1;position:relative;height:{height[0]}px;margin-right:48px'>"
+                + "".join(inner) + "</div></div>")
+
+    m = sk["main"]
+    inner = bar(m, 22, sk["hit"])
+    for it in sk["items"]:
+        qs = it["positions"]
+        for q in qs:
+            inner.append(f"<div style='position:absolute;left:{pc(q):.2f}%;top:17px;width:2px;"
+                         "height:24px;background:#111827'></div>")
+        if it["pair"]:
+            inner.append(f"<div style='position:absolute;left:{pc(min(qs)):.2f}%;"
+                         f"width:{pc(max(qs)) - pc(min(qs)):.2f}%;top:17px;height:1px;"
+                         "background:#111827'></div>")
+        inner.append(f"<div style='{lab}left:{pc(sum(qs) / len(qs)):.2f}%;top:0'>{it['label']}</div>")
+    names = {}
+    for x, q in sk["under"]:
+        names.setdefault(q, x)
+    side_of = {s: f"{m['amplicon']}_{s}" for s in sk["hit"]}
+    for q, x in sorted(names.items()):
+        pr = next((side_of[s] for s in sk["hit"] if m[s.lower()][0] <= q <= m[s.lower()][1]), "")
+        inner.append(f"<div style='{lab}left:{pc(q):.2f}%;top:40px;color:#b91c1c'>{x}"
+                     + (f" · {pr}" if pr else "") + "</div>")
+    out = [row(f"amplicon {m['amplicon']}", inner, (62, 20))]
+    for b in sk["neighbours"]:
+        inner = bar(b, 6)
+        for q in sorted(names):
+            if b["left"][1] < q < b["right"][0]:
+                inner.append(f"<div style='position:absolute;left:{pc(q):.2f}%;top:8px;width:10px;"
+                             "height:10px;margin-left:-5px;border-radius:50%;background:#111827;"
+                             "border:2px solid #fff;box-sizing:content-box;margin-top:-2px'></div>")
+                inner.append(f"<div style='{lab}left:{pc(q):.2f}%;top:24px'>{names[q]}</div>")
+        out.append(row(f"amplicon {b['amplicon']}", inner, (44, 4)))
+    return "<div style='padding:6px 0 2px'>" + "".join(out) + "</div>"
 
 
 def render_assess(pango_loader, client=None, panel=None, cities=None, start_date=None,
@@ -275,6 +353,21 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
     st.markdown(f"<div style='font-size:16px;font-weight:600;margin-top:4px;'>{r['name']} "
                 f"{badge}{recomb}{panel_b}</div>", unsafe_allow_html=True)
 
+    # every check the page has of this lineage: the tree's and this tab's own
+    try:
+        pvs = list(checks_of(pick) or []) if checks_of else []
+    except Exception:
+        pvs = []
+    pvs += [x for x in ((st.session_state.get(f"{key_prefix}_check") or {}).get("raw")
+                        or {}).values() if x]
+    pairs = set()
+    for _pv in pvs:
+        pairs |= pairs_from(_pv)
+    try:
+        cases, why = false_negative_cases(pick, pango_loader, r.get("markers") or [], pvs, pairs)
+    except Exception as e:                          # never break the view
+        cases, why = [], f"Primer sites: could not be checked ({e})."
+
     st.markdown("##### 1 · Is it in the data?")
     if not r["detectable"]:
         st.caption(f"{pick} has no ★ marker: every mutation it has is shared with another panel "
@@ -291,21 +384,26 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
                        pango_loader=pango_loader, quality=quality, clinical=clinical,
                        pango_parent=pango_parent)
 
+    # next to the check's answer (2026-11-20): a marker or pair that is never
+    # found, on an amplicon whose primer carries another mutation of the lineage
+    if why:
+        st.caption(why)
+    for case in cases:
+        st.warning("  \n".join(warning_lines(pick, case)))
+        pic = sketch_html(case.get("sketch"))
+        if pic:
+            with st.expander("Show where · amplicon "
+                             + ", ".join(str(a) for a in case["amplicons"]), expanded=False):
+                st.markdown(pic, unsafe_allow_html=True)
+
+    # folded (2026-11-20): the heatmaps are for looking closer, the answer is
+    # part 1. Each region inside still loads only when switched on.
     st.markdown("##### 2 · Its signal per week")
-    # every check the page has of this lineage: the tree's and this tab's own
-    try:
-        pvs = list(checks_of(pick) or []) if checks_of else []
-    except Exception:
-        pvs = []
-    pvs += [x for x in ((st.session_state.get(f"{key_prefix}_check") or {}).get("raw")
-                        or {}).values() if x]
-    pairs = set()
-    for _pv in pvs:
-        pairs |= pairs_from(_pv)
-    _signal(pick,
-            lambda c: (blocks_by.get(c) or {}).get(pick) or marker_blocks(pick, pango_loader, panel),
-            lambda c: (days_by.get(c) or {}).get(pick),
-            client, cities, start_date, end_date, default_city, key_prefix, pairs=pairs)
+    with st.expander("Show the heatmaps", expanded=False):
+        _signal(pick,
+                lambda c: (blocks_by.get(c) or {}).get(pick) or marker_blocks(pick, pango_loader, panel),
+                lambda c: (days_by.get(c) or {}).get(pick),
+                client, cities, start_date, end_date, default_city, key_prefix, pairs=pairs)
 
     st.markdown("##### 3 · What the tree says")
     _facts(r, pango_loader)
@@ -313,8 +411,3 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
         _funnel(pick, pango_loader, panel)
     except Exception as e:                          # never break the view
         st.caption(f"(marker steps unavailable: {e})")
-
-    try:
-        _primers(pick, pango_loader, r.get("markers") or [], pvs)
-    except Exception as e:
-        st.caption(f"(primer sites unavailable: {e})")
