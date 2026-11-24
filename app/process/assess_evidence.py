@@ -63,7 +63,7 @@ def evidence_grid(markers, pvs, inserts, sites=(), under=None, min_cov: int = 10
     neighbouring amplicon, or None.
 
     Returns {"weeks": [ISO Mondays], "groups": [{"amplicon", "primer": [text]
-    or [], "rows": [{"label", "kind": marker / pair / specific / under,
+    or [], "short": the same in a few words, "rows": [{"label", "kind": marker / pair / specific / under,
     "note", "cells": [share in % or None (under min_cov reads)], "reads":
     [reads covering]}], "more": pairs not shown}]}; groups in genome order.
     Per amplicon: its markers, then its max_pairs best-read pairs, then the
@@ -92,7 +92,7 @@ def evidence_grid(markers, pvs, inserts, sites=(), under=None, min_cov: int = 10
         a = amp_of(k)
         if a is None:
             continue
-        g = groups.setdefault(a, {"amplicon": a, "primer": [], "m": [], "p": [], "u": []})
+        g = groups.setdefault(a, {"amplicon": a, "primer": [], "short": [], "m": [], "p": [], "u": []})
         if "+" in k:
             g["p"].append(k)
         elif k in mk:
@@ -102,6 +102,7 @@ def evidence_grid(markers, pvs, inserts, sites=(), under=None, min_cov: int = 10
         if g is None or x.get("reading") == "unknown":
             continue
         d3 = x.get("from_3p", 0)
+        g["short"].append(f"{x['mutation']} on {x['primer']}")
         g["primer"].append(f"primer {x['primer']} carries {x['mutation']}, "
                            + ("on its tip" if d3 == 0 else
                               f"{d3} base{'s' if d3 != 1 else ''} from its tip"))
@@ -121,6 +122,6 @@ def evidence_grid(markers, pvs, inserts, sites=(), under=None, min_cov: int = 10
         for m, nb in g["u"]:
             rows.append(row(m, "under", f"via amplicon {nb}" if nb else "", under[m]))
         if rows:
-            out.append({"amplicon": a, "primer": g["primer"], "rows": rows,
+            out.append({"amplicon": a, "primer": g["primer"], "short": g["short"], "rows": rows,
                         "more": max(0, len(prs) - max_pairs)})
     return {"weeks": weeks, "groups": out}

@@ -261,59 +261,87 @@ def under_weekly(client, cities, d0, d1, mutations) -> dict:
     return out
 
 
-def evidence_html(grid) -> str:
-    """The weekly grid (process.assess_evidence.evidence_grid) as a heatmap:
-    one row per marker, co-occurrence or mutation under a primer, grouped by
-    amplicon; the cell holds the share of reads in %. Pure."""
+def evidence_html(grid, open_amps=()) -> str:
+    """The weekly grid (process.assess_evidence.evidence_grid): a list of the
+    lineage's amplicons, each opening to its heatmap (2026-11-24: all open
+    made the page crowded). Folded, an amplicon is its name, what it holds,
+    and the mutation under its primer if there is one. Open, one row per
+    marker, co-occurrence or mutation under its primer; the cell holds the
+    share of reads in %. Blue: markers and co-occurrences; violet: a mutation
+    under a primer. open_amps: the amplicons where a marker or pair is never
+    found; they are shown open and named in red, the others are not. Pure."""
     weeks = grid.get("weeks") or []
     if not weeks or not grid.get("groups"):
         return ""
-    cols = f"grid-template-columns:280px repeat({len(weeks)},minmax(34px,1fr));"
-    h = [f"<div style='display:grid;{cols}gap:2px;font-size:11px;min-width:{280 + 38 * len(weeks)}px'>",
-         "<div></div>"]
+    width = 300 + 38 * len(weeks)
+    cols = (f"display:grid;grid-template-columns:280px repeat({len(weeks)},minmax(34px,1fr));"
+            "gap:2px;font-size:11px;align-items:center;")
+
+    def cell(v, n, rgb):
+        if v is None:
+            return (f"<div title='{n:,} reads' style='height:20px;border-radius:3px;"
+                    "border:1px dashed #d1d5db;color:#9ca3af;display:flex;align-items:center;"
+                    "justify-content:center'>–</div>")
+        a = max(0.04, min(1.0, v / 100.0))
+        txt = f"{v:.0f}" if v >= 1 or v == 0 else "<1"
+        return (f"<div title='{v} % of {n:,} reads' style='height:20px;border-radius:3px;"
+                f"background:rgba({rgb},{a:.2f});color:{'#fff' if v > 60 else '#111827'};"
+                f"display:flex;align-items:center;justify-content:center'>{txt}</div>")
+
+    # the row of a mutation under a primer has its own colour, and not red:
+    # red is kept for the amplicon that is reported (2026-11-24: 26610G at
+    # 100 % on amplicon 87 looked like an alarm, and nothing is wrong there)
+    BLUE, RED = "24,95,165", "109,40,217"
+    head_w = ["<div></div>"]
     for w in weeks:
         d = date.fromisoformat(w)
-        h.append(f"<div style='text-align:center;color:#6b7280'>{d.day} {d.strftime('%b')}</div>")
+        head_w.append(f"<div style='text-align:center;color:#6b7280'>{d.day} {d.strftime('%b')}</div>")
+    h = [f"<div style='min-width:{width}px'>"]
     for g in grid["groups"]:
-        if g["primer"]:
-            h.append("<div style='grid-column:1/-1;font-size:12px;color:#b91c1c;padding:7px 0 1px'>"
-                     f"⚠ amplicon {g['amplicon']} · " + " · ".join(g["primer"]) + "</div>")
-        else:
-            h.append("<div style='grid-column:1/-1;font-size:12px;color:#6b7280;padding:7px 0 1px'>"
-                     f"amplicon {g['amplicon']}</div>")
+        fires = g["amplicon"] in open_amps
+        n_m = sum(1 for r in g["rows"] if r["kind"] == "marker")
+        n_p = sum(1 for r in g["rows"] if r["kind"] in ("pair", "specific")) + (g.get("more") or 0)
+        what = " · ".join(x for x in (
+            f"{n_m} ★ marker{'s' if n_m != 1 else ''}" if n_m else "",
+            f"{n_p} co-occurrence{'s' if n_p != 1 else ''}" if n_p else "") if x)
+        prim = " · ".join(g.get("short") or g["primer"])
+        head = (f"<span style='color:{'#b91c1c' if fires else '#111827'}'>"
+                f"{'⚠ ' if fires else ''}amplicon {g['amplicon']}</span>"
+                f"<span style='color:#6b7280'> · {what}</span>"
+                + (f"<span style='color:{'#b91c1c' if fires else '#6b7280'}'> · {prim}</span>"
+                   if prim else ""))
+        h.append(f"<details{' open' if fires else ''} style='margin-top:4px'>"
+                 f"<summary style='cursor:pointer;font-size:13px' title='{' · '.join(g['primer'])}'>"
+                 f"{head}</summary><div style='{cols}padding:4px 0 8px 18px'>" + "".join(head_w))
         for r in g["rows"]:
             pre = "🔗 " if r["kind"] in ("pair", "specific") else ""
-            note = (f" <span style='font-family:inherit;font-size:11px;color:#6b7280'>{r['note']}"
+            note = (f" <span style='font-family:sans-serif;font-size:11px;color:#6b7280'>{r['note']}"
                     "</span>") if r["note"] else ""
             h.append("<div style='font:12px ui-monospace,Menlo,monospace;padding:3px 6px 3px 10px;"
-                     f"white-space:nowrap;overflow:hidden;text-overflow:ellipsis'>{pre}{r['label']}"
+                     f"white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"
+                     f"color:{'#6d28d9' if r['kind'] == 'under' else '#111827'}'>{pre}{r['label']}"
                      f"{note}</div>")
-            for v, n in zip(r["cells"], r["reads"]):
-                if v is None:
-                    h.append("<div title='" + f"{n:,} reads" + "' style='height:20px;border-radius:3px;"
-                             "border:1px dashed #d1d5db;color:#9ca3af;display:flex;align-items:center;"
-                             "justify-content:center'>–</div>")
-                    continue
-                a = max(0.04, min(1.0, v / 100.0))
-                txt = f"{v:.0f}" if v >= 1 or v == 0 else "<1"
-                h.append(f"<div title='{v} % of {n:,} reads' style='height:20px;border-radius:3px;"
-                         f"background:rgba(24,95,165,{a:.2f});color:{'#fff' if v > 60 else '#111827'};"
-                         f"display:flex;align-items:center;justify-content:center'>{txt}</div>")
+            h += [cell(v, n, RED if r["kind"] == "under" else BLUE)
+                  for v, n in zip(r["cells"], r["reads"])]
         if g.get("more"):
             h.append("<div style='grid-column:1/-1;font-size:12px;color:#9ca3af;padding-left:10px'>"
                      f"+ {g['more']} more co-occurrence{'s' if g['more'] != 1 else ''}</div>")
+        h.append("</div></details>")
     h.append("</div>")
+    bar = ("<span style='display:inline-block;width:90px;height:10px;border-radius:3px;"
+           "background:linear-gradient(90deg,rgba({c},0.04),rgba({c},1))'></span>")
     legend = ("<div style='display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12px;"
-              "color:#6b7280;flex-wrap:wrap'><span>0 %</span><span style='display:inline-block;"
-              "width:120px;height:10px;border-radius:3px;background:linear-gradient(90deg,"
-              "rgba(24,95,165,0.04),rgba(24,95,165,1))'></span><span>100 %</span>"
+              "color:#6b7280;flex-wrap:wrap'><span>0 %</span>" + bar.format(c=BLUE)
+              + "<span>100 % · markers, co-occurrences</span><span style='margin-left:10px'></span>"
+              + bar.format(c=RED) + "<span>mutation under a primer</span>"
               "<span style='margin-left:10px;display:inline-block;width:22px;height:12px;"
               "border-radius:3px;border:1px dashed #d1d5db'></span><span>under 100 reads</span>"
               "<span style='margin-left:10px'>🔗 both on the same reads</span></div>")
     return "<div style='overflow-x:auto'>" + "".join(h) + "</div>" + legend
 
 
-def _evidence(name, markers, pairs, by_city, pooled, pango_loader, client, d0, d1, default_city):
+def _evidence(name, markers, pairs, by_city, pooled, pango_loader, client, d0, d1, default_city,
+              open_amps=()):
     """Part 3: the weekly grid of one city (by_city: {city: check result}), or
     of all the page's check results together (pooled) when it has no result
     per city."""
@@ -339,12 +367,12 @@ def _evidence(name, markers, pairs, by_city, pooled, pango_loader, client, d0, d
     except Exception:
         under = {}
     grid = evidence_grid(markers, pvs, ins, sites, under)
-    pic = evidence_html(grid)
+    pic = evidence_html(grid, open_amps)
     if not pic:
         st.caption("No counts to draw yet.")
         return
-    st.caption("Share of reads per week, in %: ★ markers, co-occurrences, and under a marked "
-               "amplicon the mutation that sits on its primer.")
+    st.caption("Its amplicons, in genome order. Click one for its heatmap: share of reads per "
+               "week, in %.")
     st.markdown(pic, unsafe_allow_html=True)
 
 
@@ -613,7 +641,8 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
     if by_city or pvs:
         try:
             _evidence(pick, r.get("markers") or [], pairs, by_city, pvs, pango_loader, client,
-                      start_date, end_date, default_city)
+                      start_date, end_date, default_city,
+                      open_amps={a for c in cases for a in c["amplicons"]})
         except Exception as e:                      # never break the view
             st.caption(f"(weekly view unavailable: {e})")
     else:

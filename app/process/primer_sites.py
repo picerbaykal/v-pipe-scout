@@ -194,6 +194,10 @@ def false_negatives(r: dict, primers: List[dict], inserts, pvs, min_cov: int = 1
          the covering ones, the rule the check itself uses
       3. a primer of the amplicon carries another mutation of the lineage
          (r["sites"]; primer sites with several versions are not judged)
+    and nothing else of the lineage is found on that amplicon: one marker or
+    pair found there shows the primer works, so a pair that is missing next
+    to it is not reported (2026-11-24, PJ.2.1 amplicon 87: 26985A ★ and three
+    pairs found, one pair never, and the amplicon was reported).
 
     seen: a list to fill with every marker or pair looked at, warned of or
     not ({label, amplicons, found, samples}), for the line that says why
@@ -221,10 +225,13 @@ def false_negatives(r: dict, primers: List[dict], inserts, pvs, min_cov: int = 1
         return k, len(covs), (covs[len(covs) // 2] if covs else 0)
 
     groups: Dict[tuple, List[dict]] = {}
+    copied = set()                  # amplicons on which something of the lineage is found
     for b in r.get("blind") or []:
         if not (b["marker"] or b.get("pair")):
             continue
         k, n, med = count(b["mutation"])
+        if k:
+            copied.add(tuple(b["amplicons"]))
         if seen is not None:
             seen.append({"label": (" + ".join(b["mutation"].split("+")) if b.get("pair")
                                    else f"{b['mutation']} ★"),
@@ -238,6 +245,8 @@ def false_negatives(r: dict, primers: List[dict], inserts, pvs, min_cov: int = 1
              "reads": med})
     out = []
     for amps in sorted(groups):
+        if amps in copied:          # the primer works: another marker or pair there is found
+            continue
         sites = [{"primer": x["primer"], "mutation": x["mutation"], "from_3p": x["from_3p"],
                   "side": x["side"], "amplicon": x["amplicon"]}
                  for x in r.get("sites") or [] if x["amplicon"] in amps and x["reading"] != "unknown"]
