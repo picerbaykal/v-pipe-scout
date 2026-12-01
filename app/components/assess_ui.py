@@ -325,7 +325,7 @@ def matrix_html(mx, reported=(), markers=False) -> str:
     rows = mx.get("markers" if markers else "pairs") or []
     if not days or not rows:
         return ""
-    cols = (f"display:grid;grid-template-columns:190px repeat({len(days)},minmax(40px,1fr));"
+    cols = (f"display:grid;grid-template-columns:270px repeat({len(days)},minmax(40px,1fr));"
             "gap:2px;font-size:11px;align-items:center;")
     BLUE, VIOLET = "24,95,165", "109,40,217"
 
@@ -345,7 +345,7 @@ def matrix_html(mx, reported=(), markers=False) -> str:
                 f"color:{'#fff' if sh > 60 and v.get('linked', True) else '#111827'};display:flex;"
                 f"align-items:center;justify-content:center'>{txt}</div>")
 
-    h = [f"<div style='min-width:{190 + 42 * len(days)}px'><div style='{cols}'><div></div>"]
+    h = [f"<div style='min-width:{270 + 42 * len(days)}px'><div style='{cols}'><div></div>"]
     for d in days:
         x = date.fromisoformat(d)
         h.append(f"<div style='text-align:center;color:#6b7280'>{x.day} {x.strftime('%b')}</div>")
@@ -359,7 +359,9 @@ def matrix_html(mx, reported=(), markers=False) -> str:
                      "</span></div>")
         else:
             red = r["amplicon"] in reported
-            note = " · ".join(r["primer"])
+            # a marker-only row names its marker; its primer is the row under it
+            note = (", ".join(f"{m} ★" for m in r["markers"]) + ", no pair"
+                    if r.get("marker_only") else " · ".join(r["primer"]))
             h.append(f"<div style='{lab}' title='{note}'><span style='color:"
                      f"{'#b91c1c' if red else '#111827'}'>{'⚠ ' if red else ''}amplicon "
                      f"{r['amplicon']}</span>"
@@ -679,9 +681,12 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
             try:
                 sc = _scope(city)
                 recs = [x for x in sc["records"]]
-                mx = sample_matrix(_mk, by_city[city], _chk(city), sc["inserts"], sc["sites"],
-                                   recs, sc["cfg"])
                 reported = {a for c in sc["cases"] for a in c["amplicons"]}
+                # the amplicons the line under part 2 names get a row in every
+                # city, in red where this city's samples support it
+                mx = sample_matrix(_mk, by_city[city], _chk(city), sc["inserts"], sc["sites"],
+                                   recs, sc["cfg"],
+                                   also=reported | {a for c in cases for a in c["amplicons"]})
             except Exception as e:                  # never break the view
                 st.caption(f"{city}: could not be drawn ({e})")
                 continue

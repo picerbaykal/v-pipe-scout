@@ -40,14 +40,19 @@ def week_of(day) -> str:
     return (d - timedelta(days=d.weekday())).isoformat()
 
 
-def sample_matrix(markers, raw, chk, inserts, sites=(), under=None, cfg=None) -> dict:
+def sample_matrix(markers, raw, chk, inserts, sites=(), under=None, cfg=None,
+                  also=()) -> dict:
     """raw: one city's check counts {per_date}. chk: that city's
     check_in_data result ({timeline: [[date, mark]], pairs: {positive, seen,
     seen_two, uncorroborated, measured}}): its dates are the columns, so the
     matrix covers the samples the cell counts. inserts: [(name, start, end)].
     sites: primer_report(...)["sites"]. under: [{mutation, dateFrom, count,
     coverage}] for the mutations under a primer, or None. cfg: the check's
-    numbers (min_cov, present_freq, pair_min_hit, min_link, link_min).
+    numbers (min_cov, present_freq, pair_min_hit, min_link, link_min). also:
+    amplicons to show although they hold no pair, with their ★ markers in the
+    cells (2026-12-01: the page pointed to amplicon 55 of PJ.2.1, which holds
+    one marker and no pair, and the matrix had no row for it); such a row has
+    "marker_only": True and never counts as a region.
 
     Returns {"days": [ISO], "counted", "seen", "seen_two": numbers of samples,
     "pairs": [{amplicon, primer: [text], n_pairs, cells}], "under": [{label,
@@ -99,6 +104,18 @@ def sample_matrix(markers, raw, chk, inserts, sites=(), under=None, cfg=None) ->
             cells.append(max(got, key=lambda v: (v["share"], v["reads"])) if got else None)
         pairs.append({"amplicon": a, "primer": prim.get(a, []), "n_pairs": len(by_amp[a]),
                       "cells": cells})
+    for a in sorted(set(also or ()) - set(by_amp)):
+        ms = [m for m in mk if amp_of(m) == a]
+        if not ms:
+            continue
+        cells = []
+        for d in days:
+            got = [v for v in (cell(m, (per.get(d) or {}).get(m)) for m in ms) if v]
+            cells.append(max(got, key=lambda v: (v["share"], v["reads"])) if got else None)
+        pairs.append({"amplicon": a, "primer": prim.get(a, []), "n_pairs": 0, "cells": cells,
+                      "marker_only": True, "markers": sorted(ms, key=_pos)})
+    pairs.sort(key=lambda r: r["amplicon"])
+    shown = {r["amplicon"] for r in pairs}
     rows_u = []
     urec: Dict[str, Dict[str, list]] = {}
     for x in under or ():
@@ -106,11 +123,11 @@ def sample_matrix(markers, raw, chk, inserts, sites=(), under=None, cfg=None) ->
             int(x.get("coverage") or 0), int(x.get("count") or 0)]
     for x in sites or ():
         m = x["mutation"]
-        if m not in urec or x["amplicon"] not in by_amp or x.get("reading") == "unknown":
+        if m not in urec or x["amplicon"] not in shown or x.get("reading") == "unknown":
             continue
         nb = [a for a, lo, hi in ins if a != x["amplicon"] and lo <= _pos(m) <= hi]
         rows_u.append({"label": m, "amplicon": x["amplicon"],
-                       "note": f"under {x['primer']}" + (f", via amplicon {nb[0]}" if nb else ""),
+                       "note": f"under {x['primer']}" + (f" · via amplicon {nb[0]}" if nb else ""),
                        "cells": [cell(m, urec[m].get(d)) for d in days]})
     rows_m = [{"label": f"{m} ★", "amplicon": amp_of(m),
                "cells": [cell(m, (per.get(d) or {}).get(m)) for d in days]}
