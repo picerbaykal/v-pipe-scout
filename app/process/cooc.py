@@ -826,6 +826,12 @@ def pair_evidence(per_date: Dict[str, Dict[str, List[float]]],
       positive_well   of those, the well-covered ones (process.sample_qc)
       n_stretches     different stretches seen on the positive dates
       measured        dates where some pair had enough reads
+      seen            dates where a pair was seen at all, on one stretch or more
+      seen_two        of those, the dates with 2 or more stretches, before the
+                      common-mutation and marker tests. Both for the words of
+                      a cell that counts 0 (2026-12-01, ST.1 in Lugano: pairs
+                      on 7 of 8 samples, on 2 stretches in 2, counted 0; the
+                      cell read "single mutations only"). Never counted.
       per_date        {date: [[pair, share, reads, true], ...]} the best-read
                       pair of each fragment seen that day, positive dates only;
                       true = neither mutation is in `common`
@@ -914,6 +920,7 @@ def pair_evidence(per_date: Dict[str, Dict[str, List[float]]],
         return groups
 
     positive, measured, per_out, seen_pairs = [], [], {}, []
+    seen_any, seen_two = [], []     # dates with a pair seen at all / on 2+ stretches (2026-12-01)
     per_all = {}           # every pair seen on a positive date (2026-10-27, the details' table)
     skip = {str(x)[:10] for x in (exclude or ())}
     uncorroborated = []
@@ -940,6 +947,10 @@ def pair_evidence(per_date: Dict[str, Dict[str, List[float]]],
         if any_meas:
             measured.append(d)
         groups = _fragments(seen)
+        if groups:
+            seen_any.append(d)
+        if len(groups) >= 2:
+            seen_two.append(d)
         if len(groups) >= 2 and any(v[3] for g in groups for _k, v in g):
             if str(d)[:10] in skip:
                 uncorroborated.append(d)
@@ -955,7 +966,8 @@ def pair_evidence(per_date: Dict[str, Dict[str, List[float]]],
             "positive_well": [d for d in positive if well_covered(q.get(d))],
             "n_stretches": len(_fragments(seen_pairs)), "measured": measured,
             "per_date": per_out, "per_date_all": per_all,
-            "uncorroborated": uncorroborated}
+            "uncorroborated": uncorroborated,
+            "seen": seen_any, "seen_two": seen_two}
 
 
 def _accumulate_pairs(rows: List[dict], pos_set: Set[int], pairs: Dict[str, List[str]],

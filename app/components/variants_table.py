@@ -566,6 +566,13 @@ def _cell_tip(v, city, d, extra=""):
             if not q:
                 lines.append("Striped: only on thin samples, weak on its own")
             lines.append(single)
+        elif pev.get("seen"):
+            # pairs were seen, no sample counts (2026-12-01)
+            s1, s2 = len(pev["seen"]), len(pev.get("seen_two") or [])
+            lines = [f"{v} · {city} — its pairs in {s1} of {n_read} {_pl(n_read, 'sample')} · on 2 "
+                     f"regions in {s2} · counted 0",
+                     "A sample counts with pairs on 2 or more regions, at least one without a "
+                     "backbone mutation, and its markers agreeing", single]
         elif d.get("state_markers") == "present":
             lines = [f"{v} · {city} — weaker: seen by single mutations only", single,
                      f"Its own combinations on the same reads: none in 2 or more genome regions of one "
@@ -921,6 +928,8 @@ def _sample_kind(d, day):
     mark = dict((str(a)[:10], b) for a, b in ((d or {}).get("timeline") or [])).get(day)
     if day in pos:
         return "coocs" if day in posw else "coocs, thin sample"
+    if day in {str(x)[:10] for x in pev.get("seen") or []}:
+        return "coocs on one region"
     if mark == "present":
         return "single mutations only"
     if mark == "absent":
@@ -933,6 +942,7 @@ def _kind_style():
     return {"coocs": f"background:{GREEN}",
                "coocs, thin sample": f"background:{GREEN};" + _LOWQ,
                "single mutations only": "background:#c0dd97",
+               "coocs on one region": "background:#c0dd97",     # seen, not counted
                "not seen": D_PALE,
                "undecided": "background:#fff;box-shadow:inset 0 0 0 1px #9ca3af;border-radius:2px;"
                             "outline:1px dashed #9ca3af;outline-offset:-1px",
@@ -1020,7 +1030,7 @@ def _week_block(v, per_city, cities, clin=None, parent=None):
     legend = ("<div class='dim' style='font-size:11px;margin-top:3px'>one square = one sample, hover for "
               f"date and coocs · <i class='sq' style='{_kind_style()['coocs']}'></i>coocs "
               f"<i class='sq' style='{_kind_style()['coocs, thin sample']}'></i>on a thin sample "
-              f"<i class='sq' style='{_kind_style()['single mutations only']}'></i>single mutations only "
+              f"<i class='sq' style='{_kind_style()['single mutations only']}'></i>coocs on one region, or single mutations only "
               f"<i class='sq' style='{_kind_style()['not seen']}'></i>not seen "
               f"<i class='sq' style='{_kind_style()['undecided']}'></i>undecided"
               + (" · striped clinical week = under 20 sequences or still filling in" if clin else "")
@@ -1676,6 +1686,9 @@ def _cell_word(d):
     sm = d.get("state_markers") or d.get("state") or (_state(d) if d else None)
     if d.get("own_missing"):
         return f"only {d.get('parent') or 'its parent'}'s mutations"
+    if pev.get("seen"):
+        return (f"pairs in {len(pev['seen'])} of {len(pev.get('measured') or pev['seen'])} samples, "
+                "none counted")
     if pev.get("measured") and sm == "present":
         return "single mutations only"
     if sm == "absent":
