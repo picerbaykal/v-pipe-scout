@@ -6,9 +6,11 @@
   html, body { margin:0; padding:0; background:transparent; }
   body { font-family:"Source Sans Pro","Source Sans 3",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
          color:#31333f; padding:2px 3px 6px; }
+  /* pre-line (2026-12-01): a hover's lines stay lines; with "normal" every
+     hover ran together into one paragraph */
   #tip { position:fixed; z-index:10; display:none; max-width:420px; padding:6px 9px; border-radius:6px;
          background:#31333f; color:#fff; font-size:12px; line-height:1.35; pointer-events:none;
-         white-space:normal; box-shadow:0 2px 8px rgba(0,0,0,.18); }
+         white-space:pre-line; box-shadow:0 2px 8px rgba(0,0,0,.18); }
 </style>
 </head>
 <body>
@@ -20,8 +22,13 @@ function send(type, extra) {
   window.parent.postMessage(Object.assign({isStreamlitMessage: true, type: type}, extra || {}), "*");
 }
 var lastH = 0;
+// The height of the content, not of the document (2026-12-01): the document's
+// scrollHeight is never less than the frame itself, so the frame could grow
+// and never shrink, and closing a row's details left white space under the
+// table. The body is as tall as what is in it (the hover box is position:fixed
+// and does not count).
 function sendHeight() {
-  var h = Math.ceil(document.documentElement.scrollHeight);
+  var h = Math.ceil(document.body.getBoundingClientRect().height);
   if (h !== lastH) { lastH = h; send("streamlit:setFrameHeight", {height: h}); }
 }
 var lastHtml = null, lastJs = null;
