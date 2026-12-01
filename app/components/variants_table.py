@@ -546,33 +546,31 @@ def _cell_tip(v, city, d, extra=""):
         # one line per point (2026-10-26; the tip keeps line breaks)
         nk, sp, sa, su = _vote_counts(d)
         seen_m = [x["marker"] for x in (d.get("detail") or []) if x.get("status") == "present"]
-        single = (f"Single mutations alone: {sp} seen"
-                  + (f" ({', '.join(seen_m[:4])}{' …' if len(seen_m) > 4 else ''})" if seen_m else "")
-                  + f", {sa} not seen" + (f", {su} couldn't answer" if su else "")
-                  + f" — of {nk}") if nk else "No single mutation of its own"
+        # short (2026-12-01): the pairs themselves are in the details
+        single = (f"markers: {sp} of {nk} seen" + (f", {su} without answer" if su else "")
+                  ) if nk else "no marker of its own"
         n_read = len(pev.get("measured") or [])
         if pev.get("positive"):
-            k, n = len(pev["positive"]), pev["n_stretches"]
-            lines = [f"{v} · {city} — seen on {k} of {n_read} {_pl(n_read, 'sample')}",
-                     "Its own combinations on the same reads (pair · share · reads):"]
+            k = len(pev["positive"])
+            lines = [f"{v} · {city} — seen on {k} of {n_read} {_pl(n_read, 'sample')}"]
             q = pev.get("positive_well") or []
             for dt in sorted(pev["positive"], reverse=True)[:4]:
-                prs = " · ".join(f"{x[0]} {100 * x[1]:.0f} % of {x[2]:,}"
-                                 + ("" if len(x) < 4 or x[3] else " (backbone mutation)")
-                                 for x in pev["per_date"].get(dt, []))
-                lines.append(f"  {_short_date(dt)} ({'well covered' if dt in q else 'thin'}): {prs}")
-            lines.append(f"{n} separate {'cooc' if n == 1 else 'coocs'} in all; a sample counts with "
-                         "2 or more, at least one without a backbone mutation")
-            if not q:
-                lines.append("Striped: only on thin samples, weak on its own")
-            lines.append(single)
+                xs = pev["per_date"].get(dt, [])
+                sh = sorted(100 * x[1] for x in xs)
+                rng = (f"{sh[0]:.0f} %" if len(sh) == 1 or round(sh[0]) == round(sh[-1])
+                       else f"{sh[0]:.0f}–{sh[-1]:.0f} %") if sh else ""
+                lines.append(f"{_short_date(dt)}: {len(xs)} {_pl(len(xs), 'region')}"
+                             + (f" · {rng}" if rng else "") + ("" if dt in q else " · thin sample"))
+            if k > 4:
+                lines.append(f"+ {k - 4} more")
+            if pev.get("seen"):
+                lines.append(f"its pairs in {len(pev['seen'])} of {n_read} {_pl(n_read, 'sample')}")
+            lines.append(single + " · pairs: details")
         elif pev.get("seen"):
             # pairs were seen, no sample counts (2026-12-01)
             s1, s2 = len(pev["seen"]), len(pev.get("seen_two") or [])
             lines = [f"{v} · {city} — its pairs in {s1} of {n_read} {_pl(n_read, 'sample')} · on 2 "
-                     f"regions in {s2} · counted 0",
-                     "A sample counts with pairs on 2 or more regions, at least one without a "
-                     "backbone mutation, and its markers agreeing", single]
+                     f"regions in {s2} · counted 0", single]
         elif d.get("state_markers") == "present":
             lines = [f"{v} · {city} — weaker: seen by single mutations only", single,
                      f"Its own combinations on the same reads: none in 2 or more genome regions of one "
