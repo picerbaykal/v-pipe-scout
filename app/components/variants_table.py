@@ -948,9 +948,20 @@ def _kind_style():
 
 
 def _week_block(v, per_city, cities, clin=None, parent=None):
-    """One column per week, oldest left (2026-10-27): wastewater (samples with
-    coocs / samples, all cities), Europe and World clinical (sequences of the
-    lineage and its descendants / all), then each city's samples."""
+    """The recap of a row (2026-12-01, reworked): one column per calendar
+    week, oldest left, in three blocks that each name their number.
+
+      wastewater  samples counted / samples read, all cities; the total at
+                  the end. Counted = the samples the cells count (coocs on 2
+                  or more regions), so the cities' cells add up to this line
+      clinical    share of sequences that are the lineage or below it, Europe
+                  and World, as a percentage; a week under 20 sequences shows
+                  the number of sequences and no share
+      cities      one square per sample, and the city's own count at the end
+
+    Until then the wastewater line counted every sample with any cooc
+    ("7/11" next to cells that summed to 2), the clinical cells were green
+    fractions, and two tables followed with other numbers again."""
     from datetime import date as _d, timedelta as _td
     days = sorted({str(a)[:10] for d in per_city.values() for a, _m in ((d or {}).get("timeline") or [])})
     if not days:
@@ -962,23 +973,28 @@ def _week_block(v, per_city, cities, clin=None, parent=None):
     while w.isoformat() <= mon(days[-1]):
         weeks.append(w.isoformat())
         w += _td(days=7)
+    ncol = len(weeks) + 2
     head = "".join(f"<th>{_e(_short_date(x))}</th>" for x in weeks)
-    rows = []
-    # wastewater, all cities
-    cells = []
+    sec = lambda t: (f"<tr><td colspan='{ncol}' class='dim' style='text-align:left;font-size:11px;"   # noqa: E731
+                     f"padding:7px 0 1px'>{t}</td></tr>")
+    rows = [sec("Wastewater · samples counted / samples read")]
+    # wastewater, all cities: the same samples the cells count
+    counted = {c: {str(x)[:10] for x in (((per_city.get(c) or {}).get("pairs") or {}).get("positive") or [])}
+               for c in cities}
+    cells, tk, tn = [], 0, 0
     for wk in weeks:
         n = k = 0
         for c in cities:
             for a, _m in ((per_city.get(c) or {}).get("timeline") or []):
                 if mon(str(a)[:10]) == wk:
                     n += 1
-                    k += _sample_kind(per_city[c], str(a)[:10]).startswith("coocs")
-        shade = ("#97c459" if k >= 3 else "#c0dd97" if k == 2 else "#eaf3de" if k == 1 else "")
-        cells.append(f"<td style='{'background:' + shade if shade else 'color:#9ca3af'}' "
-                     f"data-tip='week of {_short_date(wk)}: {k} of {n} samples with its coocs, all cities'>"
-                     f"{k}/{n}</td>" if n else "<td></td>")
-    rows.append(f"<tr><td class='rl'>wastewater, all cities</td>{''.join(cells)}"
-                "<td class='rr'>samples with coocs</td></tr>")
+                    k += str(a)[:10] in counted[c]
+        tk, tn = tk + k, tn + n
+        cells.append(f"<td style='{'' if k else 'color:#9ca3af'}' data-tip='week of {_short_date(wk)}: "
+                     f"{k} of {n} samples counted, all cities'>{k}/{n}</td>" if n else "<td></td>")
+    n_c = sum(1 for c in cities if (per_city.get(c) or {}).get("timeline"))
+    rows.append(f"<tr><td class='rl'>all {n_c} cities</td>{''.join(cells)}"
+                f"<td class='rr' style='color:#111827'><b>{tk}/{tn}</b></td></tr>")
     # clinical
     if clin:
         try:
@@ -986,6 +1002,7 @@ def _week_block(v, per_city, cities, clin=None, parent=None):
             fam = family(v, parent or {})
         except Exception:
             fam = {v}
+        crow = []
         for reg in ("Europe", "World"):
             lw = lineage_weeks((clin or {}).get(reg), fam, weeks)
             if lw is None:
@@ -994,16 +1011,23 @@ def _week_block(v, per_city, cities, clin=None, parent=None):
             for i, wk in enumerate(weeks):
                 k, n = lw[wk]
                 late = i >= len(weeks) - 2
-                thin = n < 20
-                sty = (("background:#c0dd97" if k and n and k / n >= .1 else "background:#eaf3de" if k else "")
-                       + (";" + _LOWQ_EMPTY if (thin or late) else ""))
                 tip = (f"week of {_short_date(wk)}: {k} of {n} clinical sequences ({reg}) are {v} or "
-                       "below it" + (" · fewer than 20 sequences" if thin else "")
+                       "below it" + (" · under 20 sequences: no share given" if n < 20 else "")
                        + (" · still filling in" if late else ""))
-                cells.append(f"<td style='{sty}' data-tip='{_e(tip)}'>{k}/{n}</td>")
-            rows.append(f"<tr><td class='rl'>{reg} clinical</td>{''.join(cells)}"
-                        f"<td class='rr'>{_e(v)} and below / all sequences</td></tr>")
+                if n < 20:
+                    txt = f"<span style='color:#9ca3af'>– ({n} seq.)</span>"
+                else:
+                    pct = 100.0 * k / n
+                    txt = (f"<span style='display:inline-block;height:6px;width:{min(24, round(pct * .8))}px;"
+                           "background:#9ca3af;border-radius:2px;vertical-align:middle;margin-right:3px'>"
+                           f"</span>{pct:.0f} %" if k else "<span style='color:#9ca3af'>0 %</span>")
+                cells.append(f"<td data-tip='{_e(tip)}'>{txt}</td>")
+            crow.append(f"<tr><td class='rl'>{reg}</td>{''.join(cells)}<td class='rr'></td></tr>")
+        if crow:
+            rows.append(sec(f"Clinical · share of sequences, {_e(v)} and below"))
+            rows += crow
     # cities
+    rows.append(sec("Each city · one square per sample"))
     for c in cities:
         d = per_city.get(c)
         if not d or not d.get("timeline"):
@@ -1016,23 +1040,25 @@ def _week_block(v, per_city, cities, clin=None, parent=None):
                 if mon(day) != wk:
                     continue
                 kind = _sample_kind(d, day)
-                pairs = [x[0] for x in (((d.get("pairs") or {}).get("per_date") or {}).get(day) or [])]
-                tip = f"{city_name(c)}, {_short_date(day)}: {kind}" + (f" · {', '.join(pairs[:4])}" if pairs else "")
+                word = {"coocs": "counted", "coocs, thin sample": "counted, thin sample",
+                        "coocs on one region": "its pairs on one region, not counted",
+                        "single mutations only": "single mutations only, not counted"}.get(kind, kind)
+                tip = f"{city_name(c)}, {_short_date(day)}: {word}"
                 sq.append(f"<i class='sq' style='{_kind_style().get(kind, '')}' data-tip='{_e(tip)}'></i>")
             cells.append(f"<td>{''.join(sq)}</td>")
         pev = d.get("pairs") or {}
-        lab = (f"{len(pev.get('positive') or [])}/{len(pev.get('measured') or d.get('timeline'))}"
-               f" · {d.get('n_well') or 0} well covered")
+        k, n = len(pev.get("positive") or []), len(pev.get("measured") or d.get("timeline"))
+        note = (f" · pairs in {len(pev['seen'])}, none counted" if not k and pev.get("seen") else "")
         rows.append(f"<tr class='sep0'><td class='rl'>{_e(city_name(c))}</td>{''.join(cells)}"
-                    f"<td class='rr'>{_e(lab)}</td></tr>")
-    legend = ("<div class='dim' style='font-size:11px;margin-top:3px'>one square = one sample, hover for "
-              f"date and coocs · <i class='sq' style='{_kind_style()['coocs']}'></i>coocs "
-              f"<i class='sq' style='{_kind_style()['coocs, thin sample']}'></i>on a thin sample "
-              f"<i class='sq' style='{_kind_style()['single mutations only']}'></i>coocs on one region, or single mutations only "
-              f"<i class='sq' style='{_kind_style()['not seen']}'></i>not seen "
-              f"<i class='sq' style='{_kind_style()['undecided']}'></i>undecided"
-              + (" · striped clinical week = under 20 sequences or still filling in" if clin else "")
-              + "</div>")
+                    f"<td class='rr' data-tip='{d.get('n_well') or 0} of its samples well covered'>"
+                    f"<b style='color:#111827'>{k}/{n}</b>{_e(note)}</td></tr>")
+    ks = _kind_style()
+    legend = ("<div class='dim' style='font-size:11px;margin-top:5px'>"
+              f"<i class='sq' style='{ks['coocs']}'></i>counted "
+              f"<i class='sq' style='{ks['coocs, thin sample']}'></i>counted, thin sample "
+              f"<i class='sq' style='{ks['single mutations only']}'></i>its pairs or mutations seen, not counted "
+              f"<i class='sq' style='{ks['not seen']}'></i>not seen "
+              f"<i class='sq' style='{ks['undecided']}'></i>undecided · hover a square or a number</div>")
     return (f"<table class='wkt'><tr><th></th>{head}<th></th></tr>{''.join(rows)}</table>" + legend)
 
 
@@ -1207,26 +1233,27 @@ def _mut_grid(v, per_city, cities):
 
 def _detail_row(gid, v, per_city, cities, sel, n_cols, found=False, clin=None, parent=None,
                 tables=True):
-    """The row's details (2026-10-27, reworked as mocked): links, one column
-    per week (wastewater, Europe / World clinical, each city's samples), its
-    coocs seen per city, its mutations × city. tables=False leaves the two
-    tables out: on step 4, Assess, this is the recap (where and when it is
-    seen, next to the clinical sequences), and part 3 there shows the counts
-    per mutation."""
+    """The row's details: the recap (2026-12-01, _week_block): where and when
+    the lineage is counted, next to the clinical sequences, then its absent
+    mutations if any, and the way to its evidence (step 4). The two tables
+    that followed (coocs by amplicon, mutations by city) are gone from here:
+    their numbers were of other kinds than the cells' and had to be guessed;
+    step 4 shows them per sample. tables=False: drawn inside step 4, so the
+    link to it is left out."""
     ds = per_city.get(sel) or {}
     own = [m for m in (next((d.get("own") for d in per_city.values() if d and d.get("own")), None)
                        or [x.get("marker") for x in ds.get("detail") or []]) if m]
-    links = ("<div style='font-size:12.5px;margin-bottom:6px'>"
+    al = _absent_line(per_city)
+    allc = (f"<div class='dim' style='font-size:12px;margin:6px 0;white-space:normal;max-width:900px'>"
+            f"{_e(al)}</div>") if al else ""
+    links = ("<div style='font-size:12.5px;margin-top:6px'>"
+             + ("" if not tables else
+                f"<span class='nm' data-assess='{_e(v)}' style='color:#1d4ed8;font-weight:400'>"
+                f"Evidence for {_e(v)} ▸</span><span class='dim'> · </span>")
              + (_clin_links(own[:12]) + " · " if own else "")
              + _ext(_ww_link(v, sel), f"wastewater, {city_name(sel)} (GenSpectrum)",
-                    "mutation heatmaps of the lineage and its sublineages")
-             + ("" if not tables else
-                "<span class='dim'> · each mutation per week: step 4, Assess</span>") + "</div>")
-    al, ct = _absent_line(per_city), _counted_text(per_city, cities)
-    allc = (("<div style='font-size:12.5px;margin:6px 0;white-space:normal;max-width:900px'><b>All cities</b> · "
-             + " · ".join(_e(x) for x in (ct, al) if x) + "</div>") if (al or ct) else "")
-    tables = _cooc_table(per_city, cities) + _mut_grid(v, per_city, cities) if tables else ""
-    body = links + _week_block(v, per_city, cities, clin, parent) + allc + tables
+                    "mutation heatmaps of the lineage and its sublineages") + "</div>")
+    body = _week_block(v, per_city, cities, clin, parent) + allc + links
     return f"<tr class='dt g-{gid} hid'><td colspan='{n_cols}'>{body}</td></tr>"
 
 
@@ -2727,7 +2754,7 @@ def build(cities, sel, rows, verdicts, findings, current_panel, ot=(),
                                                         (trial or {}).get(v),
                                                         (trial_stats or {}).get(v))
             tip = (f"{v}: in the panel" + (f" · {ovtip}" if ovtip else "")
-                   + " · click the name to assess it (step 4)")
+                   + " · click the name for its evidence (step 4)")
             name = f"<span class='nm' data-assess='{_e(v)}' style='color:{ncol}'>{_e(v)}</span>{chips}"
             tc = _tree_cell(r, dcol, dk, name, tip)
             tint = None                     # no row tint (2026-10-20)
@@ -2752,7 +2779,7 @@ def build(cities, sel, rows, verdicts, findings, current_panel, ot=(),
                 r = dict(r, depth=0, guides=[], last=True, has_children=False)
             fam_desc = f.get("descendants") or []
             tip = (f"{v}: suggested by the reads, not in the panel"
-                   " · click the name to assess it (step 4)")
+                   " · click the name for its evidence (step 4)")
             name = f"<span class='nm' data-assess='{_e(v)}' style='color:{ncol}'>{_e(v)}</span>{chips}"
             tc = _tree_cell(r, col, dk, name, tip)
             tint = None                     # no row tint (2026-10-20)
@@ -3124,7 +3151,7 @@ SHORT_LEGEND = (
     + _ld(f"background:{RED}", "add to panel")
     + _ld(f"border:2px solid {RED}", "watch")
     + _ld("border:2px solid #d1d5db", "fading / covered / suggested")
-    + "<span class='dim'>click a cell for its details · click a name to assess the lineage (step 4)</span>"
+    + "<span class='dim'>click a cell for its details · click a name for its evidence (step 4)</span>"
     + "</div></div>")
 
 
