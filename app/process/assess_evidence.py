@@ -1,16 +1,21 @@
-"""What a lineage's verdict rests on, per week (2026-11-24).
+"""What a lineage's count in one city rests on, sample by sample (2026-12-01).
 
-One grid for the Assess tab: the lineage's ★ markers and its co-occurrences
-(pairs read together on the same reads), as shares of reads per week, grouped
-by the amplicon that reads them. An amplicon whose primer carries another
-mutation of the lineage is marked, and that mutation gets a row of its own
-where a neighbouring amplicon reads it. So one sees at once what is there,
-what is not, and what could be there but cannot be read.
+One matrix per city for step 4: a column per sample, a row per amplicon that
+holds the lineage's pairs (two of its own mutations read together), the cell
+the share of reads carrying the pair. A last row says what the rule made of
+the sample: counted, or why not. The same layout for its ★ markers.
+
+Read down a column to see one sample; a sample counts when its pairs are on
+2 or more regions. ST.1, 18 Oct - 14 Nov 2026: in Lugano every sample shows
+the pairs on one amplicon, a different one each time (0 of 8 counted); in
+Zürich four samples show them on two or more (4 of 8). A view per week and
+per amplicon (until 2026-12-01) could not show that: the test is per sample
+and across amplicons.
 
 Drawn from the check's own counts ({per_date: {date: {key: [reads covering,
-reads carrying, ...]}}}, key a mutation or a pair "a+b"): nothing is fetched
-here. Shares are pooled per week, never per sample (within one sample the
-amplicons of a lineage read anything from 0 to 100 %).
+reads carrying, link_n, link_ok]}}}, key a mutation or a pair "a+b") and its
+verdict (process.variant_explorer.check_in_data): nothing is fetched or
+recounted here.
 
 Pure.
 """
@@ -35,93 +40,93 @@ def week_of(day) -> str:
     return (d - timedelta(days=d.weekday())).isoformat()
 
 
-def weekly(pvs, keys=None) -> Dict[str, Dict[str, List[int]]]:
-    """{key: {week: [reads covering, reads carrying]}} summed over the samples
-    of the check results given."""
-    out: Dict[str, Dict[str, List[int]]] = {}
-    for pv in pvs or []:
-        for day, cells in ((pv or {}).get("per_date") or {}).items():
-            try:
-                w = week_of(day)
-            except ValueError:
-                continue
-            for k, x in (cells or {}).items():
-                if not x or len(x) < 2 or (keys is not None and k not in keys):
-                    continue
-                c = out.setdefault(str(k), {}).setdefault(w, [0, 0])
-                c[0] += int(x[0] or 0)
-                c[1] += int(x[1] or 0)
-    return out
+def sample_matrix(markers, raw, chk, inserts, sites=(), under=None, cfg=None) -> dict:
+    """raw: one city's check counts {per_date}. chk: that city's
+    check_in_data result ({timeline: [[date, mark]], pairs: {positive, seen,
+    seen_two, uncorroborated, measured}}): its dates are the columns, so the
+    matrix covers the samples the cell counts. inserts: [(name, start, end)].
+    sites: primer_report(...)["sites"]. under: [{mutation, dateFrom, count,
+    coverage}] for the mutations under a primer, or None. cfg: the check's
+    numbers (min_cov, present_freq, pair_min_hit, min_link, link_min).
 
-
-def evidence_grid(markers, pvs, inserts, sites=(), under=None, min_cov: int = 100,
-                  max_weeks: int = 12, max_pairs: int = 3) -> dict:
-    """markers: the lineage's ★ markers. pvs: its check results (one city, or
-    several to pool). inserts: [(name, start, end)]. sites: primer_report(...)
-    ["sites"], its mutations under a primer. under: {mutation: {week: [reads
-    covering, reads carrying]}} for those mutations, read through a
-    neighbouring amplicon, or None.
-
-    Returns {"weeks": [ISO Mondays], "groups": [{"amplicon", "primer": [text]
-    or [], "short": the same in a few words, "rows": [{"label", "kind": marker / pair / specific / under,
-    "note", "cells": [share in % or None (under min_cov reads)], "reads":
-    [reads covering]}], "more": pairs not shown}]}; groups in genome order.
-    Per amplicon: its markers, then its max_pairs best-read pairs, then the
-    mutations under its primer that a neighbour reads."""
-    mk = {str(m) for m in markers or ()}
+    Returns {"days": [ISO], "counted", "seen", "seen_two": numbers of samples,
+    "pairs": [{amplicon, primer: [text], n_pairs, cells}], "under": [{label,
+    note, cells}], "markers": [{label, amplicon, cells}], "result": [(kind,
+    text)]}. A cell is None (under min_cov reads) or {"share": %, "reads",
+    "what": the pair or mutation, "seen": passes the check's rule, "linked":
+    False when a marker's reads don't look like the lineage nearby}. For an
+    amplicon with several pairs the cell is the pair with the highest share.
+    kind: counted / no / none."""
+    c = cfg or {}
+    min_cov, present = int(c.get("min_cov", 100)), float(c.get("present_freq", 0.05))
+    min_hit = int(c.get("pair_min_hit", 50))
+    min_link, link_min = int(c.get("min_link", 0) or 0), float(c.get("link_min", 0) or 0)
+    mk = [str(m) for m in markers or ()]
     ins = [(_amp_no(n), a, b) for n, a, b in (inserts or []) if _amp_no(n) is not None]
-    acc = weekly(pvs)
-    under = under or {}
-    weeks = sorted({w for d in list(acc.values()) + list(under.values()) for w in d})[-max_weeks:]
+    pev = (chk or {}).get("pairs") or {}
+    days = sorted({str(d)[:10] for d, _m in ((chk or {}).get("timeline") or [])}
+                  | {str(d)[:10] for d in pev.get("measured") or []})
+    per = {str(d)[:10]: x for d, x in ((raw or {}).get("per_date") or {}).items()}
 
     def amp_of(key):
         qs = [_pos(m) for m in str(key).split("+")]
-        hold = [c for c, a, b in ins if a <= min(qs) and max(qs) <= b]
+        hold = [a for a, lo, hi in ins if lo <= min(qs) and max(qs) <= hi]
         return hold[0] if hold else None
 
-    def row(label, kind, note, data):
-        cells, reads = [], []
-        for w in weeks:
-            cov, hit = data.get(w, [0, 0])
-            reads.append(cov)
-            cells.append(round(100.0 * hit / cov, 1) if cov >= min_cov else None)
-        return {"label": label, "kind": kind, "note": note, "cells": cells, "reads": reads}
+    def cell(key, x):
+        if not x or len(x) < 2 or int(x[0] or 0) < min_cov:
+            return None
+        cov, hit = int(x[0]), int(x[1] or 0)
+        lk_n, lk_ok = (x[2], x[3]) if len(x) > 3 else (hit, hit)
+        return {"share": round(100.0 * hit / cov, 1), "reads": cov, "what": key.replace("+", " + "),
+                "seen": hit >= min_hit and hit >= present * cov,
+                "linked": lk_n < min_link or lk_ok >= link_min * lk_n}
 
-    groups: Dict[int, dict] = {}
-    for k in acc:
-        a = amp_of(k)
-        if a is None:
-            continue
-        g = groups.setdefault(a, {"amplicon": a, "primer": [], "short": [], "m": [], "p": [], "u": []})
-        if "+" in k:
-            g["p"].append(k)
-        elif k in mk:
-            g["m"].append(k)
+    keys = sorted({k for d in days for k in (per.get(d) or {})})
+    by_amp: Dict[int, List[str]] = {}
+    for k in keys:
+        if "+" in k and amp_of(k) is not None:
+            by_amp.setdefault(amp_of(k), []).append(k)
+    prim: Dict[int, List[str]] = {}
     for x in sites or ():
-        g = groups.get(x.get("amplicon"))
-        if g is None or x.get("reading") == "unknown":
+        if x.get("reading") != "unknown":
+            prim.setdefault(x["amplicon"], []).append(f"{x['mutation']} on {x['primer']}")
+    pairs = []
+    for a in sorted(by_amp):
+        cells = []
+        for d in days:
+            got = [v for v in (cell(k, (per.get(d) or {}).get(k)) for k in by_amp[a]) if v]
+            cells.append(max(got, key=lambda v: (v["share"], v["reads"])) if got else None)
+        pairs.append({"amplicon": a, "primer": prim.get(a, []), "n_pairs": len(by_amp[a]),
+                      "cells": cells})
+    rows_u = []
+    urec: Dict[str, Dict[str, list]] = {}
+    for x in under or ():
+        urec.setdefault(x.get("mutation"), {})[str(x.get("dateFrom"))[:10]] = [
+            int(x.get("coverage") or 0), int(x.get("count") or 0)]
+    for x in sites or ():
+        m = x["mutation"]
+        if m not in urec or x["amplicon"] not in by_amp or x.get("reading") == "unknown":
             continue
-        d3 = x.get("from_3p", 0)
-        g["short"].append(f"{x['mutation']} on {x['primer']}")
-        g["primer"].append(f"primer {x['primer']} carries {x['mutation']}, "
-                           + ("on its tip" if d3 == 0 else
-                              f"{d3} base{'s' if d3 != 1 else ''} from its tip"))
-        if x["mutation"] in under:
-            q = _pos(x["mutation"])
-            nb = [c for c, a, b in ins if c != x["amplicon"] and a <= q <= b]
-            g["u"].append((x["mutation"], nb[0] if nb else None))
-    out = []
-    for a in sorted(groups):
-        g = groups[a]
-        rows = [row(f"{m} ★", "marker", "", acc[m]) for m in sorted(g["m"], key=_pos)]
-        prs = sorted(g["p"], key=lambda k: -sum(v[1] for v in acc[k].values()))
-        for k in prs[:max_pairs]:
-            ms = k.split("+")
-            rows.append(row(" + ".join(ms), "pair" if any(m in mk for m in ms) else "specific",
-                            "" if any(m in mk for m in ms) else "specific pair", acc[k]))
-        for m, nb in g["u"]:
-            rows.append(row(m, "under", f"via amplicon {nb}" if nb else "", under[m]))
-        if rows:
-            out.append({"amplicon": a, "primer": g["primer"], "short": g["short"], "rows": rows,
-                        "more": max(0, len(prs) - max_pairs)})
-    return {"weeks": weeks, "groups": out}
+        nb = [a for a, lo, hi in ins if a != x["amplicon"] and lo <= _pos(m) <= hi]
+        rows_u.append({"label": m, "amplicon": x["amplicon"],
+                       "note": f"under {x['primer']}" + (f", via amplicon {nb[0]}" if nb else ""),
+                       "cells": [cell(m, urec[m].get(d)) for d in days]})
+    rows_m = [{"label": f"{m} ★", "amplicon": amp_of(m),
+               "cells": [cell(m, (per.get(d) or {}).get(m)) for d in days]}
+              for m in sorted(mk, key=_pos) if any(m in (per.get(d) or {}) for d in days)]
+    pos = {str(d)[:10] for d in pev.get("positive") or []}
+    unc = {str(d)[:10] for d in pev.get("uncorroborated") or []}
+    two = {str(d)[:10] for d in pev.get("seen_two") or []}
+    one = {str(d)[:10] for d in pev.get("seen") or []}
+    meas = {str(d)[:10] for d in pev.get("measured") or []}
+    result = []
+    for d in days:
+        result.append(("counted", "✔ counted") if d in pos else
+                      ("no", "2 regions, markers absent") if d in unc else
+                      ("no", "2 regions, backbone pairs only") if d in two else
+                      ("no", "1 region, 2 needed") if d in one else
+                      ("none", "nothing seen") if d in meas else ("none", "too few reads"))
+    return {"days": days, "counted": len(pos & set(days)), "seen": len(one & set(days)),
+            "seen_two": len(two & set(days)), "pairs": pairs, "under": rows_u,
+            "markers": rows_m, "result": result}

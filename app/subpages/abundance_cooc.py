@@ -397,9 +397,11 @@ _SECTION_GROUPS = [("Step 2 · Abundance", ["Deconvolution"]),
                    # one lineage at a time (components/assess_ui.py, 2026-11-20;
                    # until then two tabs, "Signal over time" and "Investigate a
                    # variant"): works without the deep scan, uses it when it's there
-                   ("Step 4 · Assess", ["Assess"])]
+                   # named Evidence on the page (2026-12-01; "Assess · One lineage"
+                   # until then); the key stays "Assess" for the session state
+                   ("Step 4 · One lineage", ["Assess"])]
 _SECTION_LABEL = {"Deconvolution": "LolliPop and CovvFit", "Lineages": "Deep scan and tree",
-                  "Assess": "One lineage"}
+                  "Assess": "Evidence"}
 
 
 def _render_section_tabs(marks: dict) -> str:
@@ -2204,7 +2206,7 @@ def app():
                 st.markdown("#### Candidates")
                 st.caption("Which lineages are really there. Your panel rows have their ★ "
                            "check now; the deep scan adds what's outside your panel, then the "
-                           "cross-check checks them in every city. To look closer at one "
+                           "cross-check checks them in every city. The evidence for one "
                            "lineage: step 4.")
                 _ls1, _ls2 = st.columns([1, 2])
                 with _ls1:
@@ -2533,7 +2535,7 @@ def app():
                             _rw = {c: r for c, r in _rw.items() if r}
                             # "w1": bump when process.national.weekly changes, so a
                             # rerun after a code change doesn't reuse old weeks
-                            _key = ("w3", _slot.get("node"), _check_d0, _run_d1,
+                            _key = ("w4", _slot.get("node"), _check_d0, _run_d1,
                                     tuple(sorted((c, len(r["per_date"])) for c, r in _rw.items())))
                             _wc = st.session_state.setdefault("acooc_weekly_cache", {})
                             if _key not in _wc:
@@ -2687,7 +2689,7 @@ def app():
                         _ext_any = any(((_scan_res_all.get(c) or {}).get("panel_check_ext"))
                                        for c in _cities_all if isinstance(_scan_res_all.get(c), dict))
                         _pd0 = _check_d0 if _ext_any else _run_d0
-                        _key = ("w3-panel", _pv, _pd0, _run_d1,
+                        _key = ("w4-panel", _pv, _pd0, _run_d1,
                                 tuple(sorted((c, len(r["per_date"])) for c, r in _rw.items())))
                         if _key not in _wc:
                             try:
@@ -2827,25 +2829,27 @@ def app():
                             st.session_state["acooc_tree_city"] = _click["city"]
                         st.rerun()
 
-                    st.caption("Next · step 4: click a lineage's name to assess it — is it "
-                               "really there, its signal per week, what the tree says.")
+                    st.caption("Next · step 4: click a lineage's name for its evidence, "
+                               "sample by sample.")
 
             def _assess_checks(_v):
-                """a lineage's check results as the tree has them (deep scan,
-                cross-check, panel check), one per city: its specific pairs for
-                the heatmaps of step 4 and its markers' reads for the primer
-                sites"""
+                """a lineage's check results as the tree has them, one per
+                city (the deep scan's, else the cross-check's, else the panel
+                check's), each with its city and its sample dates (2026-12-01),
+                so step 4 can draw a city's samples without a check of its own"""
                 _out = []
                 _ss = st.session_state
                 for _l in location_names:
                     _sr = (_ss.get("acooc_scanner_results") or {}).get(_l) or {}
-                    for _pv in (((_sr.get("findings_check") or {}).get("per_variant") or {}).get(_v),
-                                ((((_ss.get("acooc_xcheck_results") or {}).get(_l) or {})
-                                  .get("per_variant") or {}).get(_v)),
-                                ((((_ss.get("acooc_cooc_results") or {}).get(_l) or {})
-                                  .get("panel_check") or {}).get(_v))):
+                    _fc = _sr.get("findings_check") or {}
+                    _xc = (_ss.get("acooc_xcheck_results") or {}).get(_l) or {}
+                    _cc = (_ss.get("acooc_cooc_results") or {}).get(_l) or {}
+                    for _pv, _dates in (((_fc.get("per_variant") or {}).get(_v), _fc.get("dates")),
+                                        ((_xc.get("per_variant") or {}).get(_v), _xc.get("dates")),
+                                        ((_cc.get("panel_check") or {}).get(_v), _cc.get("dates"))):
                         if _pv:
-                            _out.append(_pv)
+                            _out.append(dict(_pv, _city=_l,
+                                             _dates=[str(_d)[:10] for _d in (_dates or [])]))
                 return _out
 
             if _active_section == "Assess":

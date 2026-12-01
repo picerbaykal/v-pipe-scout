@@ -3371,12 +3371,17 @@ def investigate_view(v, judged, cities, sel, in_panel=False, current_panel=(),
         tip = f"{v}: not in the panel"
     ov = f"<span data-tip='{_e(ovtip).replace(chr(10), '&#10;')}'>{ov}</span>" if ovtip else ov
     name = f"<span class='nm' style='color:{ncol}'>{_e(v)}</span>"
-    row = f"<tr data-gid='det-inv'>{_tree_cell(r, dcol, dk, name, tip)}<td class='ov'>{ov}</td>{cells}<td></td></tr>"
+    # the recap stays closed here (2026-12-01): whoever comes from the tree
+    # has just read it there; "recap" opens it for a lineage typed in directly
+    has_det = any((x or {}).get("timeline") for x in pc.values())
+    more = ("<span data-grp='det-inv' style='cursor:pointer;color:#1d4ed8;font-size:12.5px'>recap "
+            "<span class='arr'>▸</span></span>" if has_det else "")
+    row = (f"<tr data-gid='det-inv'>{_tree_cell(r, dcol, dk, name, tip)}<td class='ov'>{ov}</td>"
+           f"{cells}<td>{more}</td></tr>")
     det = ""
-    if any((x or {}).get("timeline") for x in pc.values()):
+    if has_det:
         det = _detail_row("det-inv", v, pc, cities, sel, n_cols, found=not in_panel,
-                          clin=clinical, parent=pango_parent,
-                          tables=False).replace(" hid'", "'", 1)
+                          clin=clinical, parent=pango_parent, tables=False)
     return (CSS + _frames_note({v: {"weekly": wk}} if wk else {}, {}, dates)
             + f"<div class='vtw'><table class='vt'><thead>{head}</thead>"
               f"<tbody>{row}{det}</tbody></table></div>")

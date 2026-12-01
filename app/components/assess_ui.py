@@ -1,6 +1,6 @@
 """components/assess_ui.py
 
-'Assess one lineage' (2026-11-20): step 4 of the page. One picker, and for the
+'Evidence' (2026-11-20 as 'Assess one lineage'; renamed 2026-12-01): step 4 of the page. One picker, and for the
 lineage picked, what the page knows about it, in the order of an assessment
 (2026-11-24):
 
@@ -12,10 +12,12 @@ lineage picked, what the page knows about it, in the order of an assessment
                          never found on an amplicon whose primer carries
                          another mutation of the lineage (process/
                          primer_sites.py), with a sketch
-  3 · The evidence       per week, the share of reads of its markers and
-                         co-occurrences, by amplicon, with the primers that
-                         carry one of its mutations marked (process/
-                         assess_evidence.py); the reads of one region, folded
+  3 · The evidence       one fold per city, titled with the cell's own words
+                         ("its pairs in 7 of 8 samples · counted 0"): its
+                         samples against its amplicons, and what the rule
+                         made of each sample (process/assess_evidence.py);
+                         its markers in the same layout; the reads of one
+                         region, folded
   4 · Decide             add it to the panel, offered as in the tree: confirmed
                          on the last 4 weeks and seen 3 weeks in a row
 
@@ -268,13 +270,14 @@ def keep_supported(cases, found, min_witness=MIN_WITNESS) -> list:
     return out
 
 
-def primer_scope(name, pango_loader, markers, pairs, client, cities, pvs, d1) -> dict:
+def primer_scope(name, pango_loader, markers, pairs, client, cities, pvs, d1, d0=None) -> dict:
     """Everything the tab says about primers for one scope: one city, or all
     of them (cities and pvs are that scope's). {"cases": the amplicons to
     report, "found": {mutation under a primer: (samples found, read, median
     reads)}, "weekly": the same per week, "sites": its mutations under a
     primer, "inserts"}. Empty without a check."""
-    out = {"cases": [], "found": {}, "weekly": {}, "sites": [], "inserts": []}
+    out = {"cases": [], "found": {}, "weekly": {}, "sites": [], "inserts": [], "records": [],
+           "cfg": {}}
     if not pvs:
         return out
     from process.amplicons import get_inserts
@@ -290,6 +293,7 @@ def primer_scope(name, pango_loader, markers, pairs, client, cities, pvs, d1) ->
         c = {}
     cfg = (int(c.get("min_cov", 100)), float(c.get("present_freq", 0.05)),
            int(c.get("pair_min_hit", 50)))
+    out["cfg"] = dict(c)
     sites = [x for x in r.get("sites") or [] if x["reading"] != "unknown"]
     # the mutations under a primer that another amplicon reads inside its insert
     read_too = sorted({x["mutation"] for x in sites
@@ -297,110 +301,104 @@ def primer_scope(name, pango_loader, markers, pairs, client, cities, pvs, d1) ->
                               for n, a, b in ins)})
     days = sorted({d for pv in pvs for d in ((pv or {}).get("per_date") or {})})
     try:
-        recs = under_records(client, cities, days[0] if days else None, d1, read_too)
+        # d0: the same start for every scope, so a city's request is made once
+        recs = under_records(client, cities, d0 or (days[0] if days else None), d1, read_too)
     except Exception:
         recs = []
     found = under_found(recs, *cfg)
     cases = false_negatives(r, prim, ins, pvs, *cfg)
     out.update(cases=keep_supported(cases, found) if recs else cases, found=found,
-               weekly=under_weekly(recs), sites=sites, inserts=ins)
+               weekly=under_weekly(recs), sites=sites, inserts=ins, records=recs)
     return out
 
 
-def evidence_html(grid, open_amps=()) -> str:
-    """The weekly grid (process.assess_evidence.evidence_grid): a list of the
-    lineage's amplicons, each opening to its heatmap (2026-11-24: all open
-    made the page crowded). Folded, an amplicon is its name, what it holds,
-    and the mutation under its primer if there is one. Open, one row per
-    marker, co-occurrence or mutation under its primer; the cell holds the
-    share of reads in %. Blue: markers and co-occurrences; violet: a mutation
-    under a primer. open_amps: the amplicons where a marker or pair is never
-    found; they are shown open and named in red, the others are not. Pure."""
-    weeks = grid.get("weeks") or []
-    if not weeks or not grid.get("groups"):
+def matrix_html(mx, reported=(), markers=False) -> str:
+    """One city's samples against its amplicons (process.assess_evidence
+    .sample_matrix): a column per sample, a row per amplicon that holds the
+    lineage's pairs, the cell the share of reads carrying the pair, and a last
+    row with what the rule made of the sample. markers=True: one row per ★
+    marker in place of the amplicons. reported: amplicons named in red (a
+    marker or pair never found behind a primer that carries a mutation).
+    Blue: pairs and markers; violet: a mutation under a primer; hatched: a
+    marker whose reads do not look like the lineage nearby. Pure."""
+    days = mx.get("days") or []
+    rows = mx.get("markers" if markers else "pairs") or []
+    if not days or not rows:
         return ""
-    width = 300 + 38 * len(weeks)
-    cols = (f"display:grid;grid-template-columns:280px repeat({len(weeks)},minmax(34px,1fr));"
+    cols = (f"display:grid;grid-template-columns:190px repeat({len(days)},minmax(40px,1fr));"
             "gap:2px;font-size:11px;align-items:center;")
+    BLUE, VIOLET = "24,95,165", "109,40,217"
 
-    def cell(v, n, rgb):
+    def cell(v, rgb):
         if v is None:
-            return (f"<div title='{n:,} reads' style='height:20px;border-radius:3px;"
-                    "border:1px dashed #d1d5db;color:#9ca3af;display:flex;align-items:center;"
+            return ("<div title='under 100 reads' style='height:20px;border-radius:3px;border:1px "
+                    "dashed #d1d5db;color:#9ca3af;display:flex;align-items:center;"
                     "justify-content:center'>–</div>")
-        a = max(0.04, min(1.0, v / 100.0))
-        txt = f"{v:.0f}" if v >= 1 or v == 0 else "<1"
-        return (f"<div title='{v} % of {n:,} reads' style='height:20px;border-radius:3px;"
-                f"background:rgba({rgb},{a:.2f});color:{'#fff' if v > 60 else '#111827'};"
-                f"display:flex;align-items:center;justify-content:center'>{txt}</div>")
+        sh = v["share"]
+        txt = f"{sh:.0f}" if sh >= 1 or sh == 0 else "<1"
+        bg = f"background:rgba({rgb},{max(0.04, min(1.0, sh / 100.0)):.2f});"
+        tip = f"{v['what']}: {sh} % of {v['reads']:,} reads"
+        if not v.get("linked", True):
+            bg = ("background:repeating-linear-gradient(45deg,#e5e7eb 0 3px,#fff 3px 6px);")
+            tip += " · these reads do not look like the lineage nearby, not counted"
+        return (f"<div title='{tip}' style='height:20px;border-radius:3px;{bg}"
+                f"color:{'#fff' if sh > 60 and v.get('linked', True) else '#111827'};display:flex;"
+                f"align-items:center;justify-content:center'>{txt}</div>")
 
-    # the row of a mutation under a primer has its own colour, and not red:
-    # red is kept for the amplicon that is reported (2026-11-24: 26610G at
-    # 100 % on amplicon 87 looked like an alarm, and nothing is wrong there)
-    BLUE, RED = "24,95,165", "109,40,217"
-    head_w = ["<div></div>"]
-    for w in weeks:
-        d = date.fromisoformat(w)
-        head_w.append(f"<div style='text-align:center;color:#6b7280'>{d.day} {d.strftime('%b')}</div>")
-    h = [f"<div style='min-width:{width}px'>"]
-    for g in grid["groups"]:
-        fires = g["amplicon"] in open_amps
-        n_m = sum(1 for r in g["rows"] if r["kind"] == "marker")
-        n_p = sum(1 for r in g["rows"] if r["kind"] in ("pair", "specific")) + (g.get("more") or 0)
-        what = " · ".join(x for x in (
-            f"{n_m} ★ marker{'s' if n_m != 1 else ''}" if n_m else "",
-            f"{n_p} co-occurrence{'s' if n_p != 1 else ''}" if n_p else "") if x)
-        prim = " · ".join(g.get("short") or g["primer"])
-        head = (f"<span style='color:{'#b91c1c' if fires else '#111827'}'>"
-                f"{'⚠ ' if fires else ''}amplicon {g['amplicon']}</span>"
-                f"<span style='color:#6b7280'> · {what}</span>"
-                + (f"<span style='color:{'#b91c1c' if fires else '#6b7280'}'> · {prim}</span>"
-                   if prim else ""))
-        h.append(f"<details{' open' if fires else ''} style='margin-top:4px'>"
-                 f"<summary style='cursor:pointer;font-size:13px' title='{' · '.join(g['primer'])}'>"
-                 f"{head}</summary><div style='{cols}padding:4px 0 8px 18px'>" + "".join(head_w))
-        for r in g["rows"]:
-            pre = "🔗 " if r["kind"] in ("pair", "specific") else ""
-            note = (f" <span style='font-family:sans-serif;font-size:11px;color:#6b7280'>{r['note']}"
-                    "</span>") if r["note"] else ""
-            h.append("<div style='font:12px ui-monospace,Menlo,monospace;padding:3px 6px 3px 10px;"
-                     f"white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"
-                     f"color:{'#6d28d9' if r['kind'] == 'under' else '#111827'}'>{pre}{r['label']}"
-                     f"{note}</div>")
-            h += [cell(v, n, RED if r["kind"] == "under" else BLUE)
-                  for v, n in zip(r["cells"], r["reads"])]
-        if g.get("more"):
-            h.append("<div style='grid-column:1/-1;font-size:12px;color:#9ca3af;padding-left:10px'>"
-                     f"+ {g['more']} more co-occurrence{'s' if g['more'] != 1 else ''}</div>")
-        h.append("</div></details>")
-    h.append("</div>")
-    bar = ("<span style='display:inline-block;width:90px;height:10px;border-radius:3px;"
-           "background:linear-gradient(90deg,rgba({c},0.04),rgba({c},1))'></span>")
-    legend = ("<div style='display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12px;"
-              "color:#6b7280;flex-wrap:wrap'><span>0 %</span>" + bar.format(c=BLUE)
-              + "<span>100 % · markers, co-occurrences</span><span style='margin-left:10px'></span>"
-              + bar.format(c=RED) + "<span>mutation under a primer</span>"
-              "<span style='margin-left:10px;display:inline-block;width:22px;height:12px;"
-              "border-radius:3px;border:1px dashed #d1d5db'></span><span>under 100 reads</span>"
-              "<span style='margin-left:10px'>🔗 both on the same reads</span></div>")
-    return "<div style='overflow-x:auto'>" + "".join(h) + "</div>" + legend
+    h = [f"<div style='min-width:{190 + 42 * len(days)}px'><div style='{cols}'><div></div>"]
+    for d in days:
+        x = date.fromisoformat(d)
+        h.append(f"<div style='text-align:center;color:#6b7280'>{x.day} {x.strftime('%b')}</div>")
+    lab = ("font-size:12px;padding:3px 6px 3px 0;white-space:nowrap;overflow:hidden;"
+           "text-overflow:ellipsis;")
+    for r in rows:
+        if markers:
+            amp = f" · amplicon {r['amplicon']}" if r.get("amplicon") else ""
+            h.append(f"<div style='{lab}font-family:ui-monospace,Menlo,monospace'>{r['label']}"
+                     f"<span style='font-family:sans-serif;font-size:11px;color:#6b7280'>{amp}"
+                     "</span></div>")
+        else:
+            red = r["amplicon"] in reported
+            note = " · ".join(r["primer"])
+            h.append(f"<div style='{lab}' title='{note}'><span style='color:"
+                     f"{'#b91c1c' if red else '#111827'}'>{'⚠ ' if red else ''}amplicon "
+                     f"{r['amplicon']}</span>"
+                     + (f"<span style='font-size:11px;color:{'#b91c1c' if red else '#6b7280'}'> · "
+                        f"{note}</span>" if note else "") + "</div>")
+        h += [cell(v, BLUE) for v in r["cells"]]
+        for u in ([] if markers else [x for x in mx.get("under") or [] if x["amplicon"] == r["amplicon"]]):
+            h.append(f"<div style='{lab}padding-left:12px;color:#6d28d9;font-family:ui-monospace,"
+                     f"Menlo,monospace'>{u['label']}<span style='font-family:sans-serif;"
+                     f"font-size:11px;color:#6b7280'> {u['note']}</span></div>")
+            h += [cell(v, VIOLET) for v in u["cells"]]
+    if not markers:
+        h.append(f"<div style='{lab}color:#6b7280;align-self:start;padding-top:5px'>sample</div>")
+        for kind, text in mx.get("result") or []:
+            h.append("<div style='font-size:11px;text-align:center;line-height:1.25;padding-top:4px;"
+                     f"color:{'#15803d' if kind == 'counted' else '#6b7280'};"
+                     f"font-weight:{600 if kind == 'counted' else 400}'>{text}</div>")
+    h.append("</div></div>")
+    return "<div style='overflow-x:auto;padding-bottom:4px'>" + "".join(h) + "</div>"
 
 
-ALL_CITIES = "All cities together"
+MATRIX_LEGEND = (
+    "<div style='display:flex;align-items:center;gap:8px;margin:4px 0 2px;font-size:12px;"
+    "color:#6b7280;flex-wrap:wrap'><span>0 %</span><span style='display:inline-block;width:90px;"
+    "height:10px;border-radius:3px;background:linear-gradient(90deg,rgba(24,95,165,0.04),"
+    "rgba(24,95,165,1))'></span><span>100 % · share of reads, one sample</span>"
+    "<span style='margin-left:10px;display:inline-block;width:22px;height:12px;border-radius:3px;"
+    "border:1px dashed #d1d5db'></span><span>under 100 reads</span>"
+    "<span style='margin-left:10px;display:inline-block;width:22px;height:12px;border-radius:3px;"
+    "background:rgba(109,40,217,.5)'></span><span>mutation under a primer</span></div>")
 
 
-def _evidence(name, markers, scope) -> None:
-    """Part 3: the weekly grid of one scope (primer_scope's result, with its
-    check results under "pvs")."""
-    from process.assess_evidence import evidence_grid
-    grid = evidence_grid(markers, scope["pvs"], scope["inserts"], scope["sites"], scope["weekly"])
-    pic = evidence_html(grid, {a for c in scope["cases"] for a in c["amplicons"]})
-    if not pic:
-        st.caption("No counts to draw yet.")
-        return
-    st.caption("Its amplicons, in genome order. Click one for its heatmap: share of reads per "
-               "week, in %.")
-    st.markdown(pic, unsafe_allow_html=True)
+def city_sentence(city, mx) -> str:
+    """'Lugano · 8 samples · its pairs in 7 · on 2 regions in 2 · counted 0':
+    the cell's own words, as the title of the city's matrix. Pure."""
+    n = len(mx.get("days") or [])
+    return (f"{city.split('(')[0].strip()} · {n} sample{'s' if n != 1 else ''} · its pairs in "
+            f"{mx.get('seen', 0)} · on 2 regions in {mx.get('seen_two', 0)} · counted "
+            f"{mx.get('counted', 0)}")
 
 
 def read_elsewhere(case) -> list:
@@ -518,7 +516,7 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
     side's). quality: {city: sample_qc} of the run. scanner_results: the deep
     scan's, {} while it runs. checks_of(lineage) -> its check results as the
     tree has them, one {markers, pairs, per_date} per city, or None."""
-    st.markdown("#### Assess one lineage")
+    st.markdown("#### Evidence for one lineage")
     st.caption("One lineage, everything the page knows about it: is it in your cities' data, "
                "how its signal looks week by week, and what the Pango tree says. Works for a "
                "candidate from step 3, a panel lineage, or any lineage you type; no run needed "
@@ -584,24 +582,49 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
     pairs = set()
     for _pv in pvs:
         pairs |= pairs_from(_pv)
-    by_city = {c: x for c, x in (own_check.get("raw") or {}).items() if x and x.get("per_date")}
+    # one check per city: this tab's own ("Check in data"), else the tree's
+    # (the page passes its city and sample dates with each result)
+    by_city = {}
+    for _pv in pvs:
+        if (_pv or {}).get("_city") and _pv.get("per_date") and _pv["_city"] not in by_city:
+            by_city[_pv["_city"]] = {"markers": _pv.get("markers") or [],
+                                     "per_date": _pv["per_date"], "dates": _pv.get("_dates") or []}
+    for _c, _x in (own_check.get("raw") or {}).items():
+        if _x and _x.get("per_date"):
+            by_city[_c] = _x
     _mk = r.get("markers") or []
+    _d0 = min((d for x in by_city.values() for d in x["per_date"]), default=None)
 
     def _scope(city):
-        """The primer view of one city, or of all of them."""
-        whole = city == ALL_CITIES
-        sp = (list(by_city.values()) or pvs) if whole else [by_city[city]]
+        """The primer view of one city, or of all of them (city None)."""
+        sp = (list(by_city.values()) or pvs) if city is None else [by_city[city]]
         try:
             sc = primer_scope(pick, pango_loader, _mk, pairs, client,
-                              (list(by_city) or cities) if whole else [city], sp, end_date)
+                              (list(by_city) or cities) if city is None else [city], sp,
+                              end_date, d0=_d0)
         except Exception as e:                      # never break the view
             sc = {"cases": [], "found": {}, "weekly": {}, "sites": [], "inserts": [],
-                  "error": str(e)}
+                  "records": [], "cfg": {}, "error": str(e)}
         sc["pvs"] = sp
         return sc
 
-    overall = _scope(ALL_CITIES)
+    overall = _scope(None)
     cases = overall["cases"]
+
+    def _chk(city):
+        """The city's verdict on the chosen dates: this tab's own, else worked
+        out from the tree's counts with the tree's function."""
+        own = ((own_check.get("judged") or {}).get("per_city") or {}).get(city)
+        if own:
+            return own
+        from process.variant_explorer import check_in_data, own_of
+        x = by_city[city]
+        a, b = str(start_date)[:10], str(end_date)[:10]
+        inside = lambda d: a <= str(d)[:10] <= b                        # noqa: E731
+        return check_in_data(x["markers"], {d: v for d, v in x["per_date"].items() if inside(d)},
+                             [d for d in x.get("dates") or [] if inside(d)],
+                             quality=(quality or {}).get(city) or x.get("sample_qc"),
+                             own=own_of(pick, pango_loader))
 
     def _head(n, title, question):
         st.markdown(f"<div style='font-size:16px;font-weight:600;margin:18px 0 4px'>{n} · {title}"
@@ -638,7 +661,7 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
         st.caption(f"Primer sites: could not be checked ({overall['error']}).")
     for case in cases:
         lines = warning_lines(pick, case, overall["found"])
-        st.warning(lines[0].replace("**", "") + " · all cities together · see part 3")
+        st.warning(lines[0].replace("**", "") + " · all cities together · per city in part 3")
         with st.expander("Counts and where on the amplicon · amplicon "
                          + ", ".join(str(a) for a in case["amplicons"]), expanded=False):
             st.markdown("  \n".join(lines[1:]))
@@ -647,22 +670,30 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
                 st.markdown(pic, unsafe_allow_html=True)
 
     _head(3, "The evidence", "What is the verdict based on?")
-    if by_city or pvs:
-        opts = [ALL_CITIES] + list(by_city)
-        # the key starts with hmc_ so the page keeps it when it restarts mid-run
-        city = st.selectbox("City", opts, index=0, key=f"hmc_assess_evidence_city_{pick}")
-        scope = overall if city == ALL_CITIES else _scope(city)
-        # what is shown, in words (2026-12-01): the list of amplicons is the
-        # same for every city, so a change of city was not visible
-        _days = sorted({d for pv in scope["pvs"] for d in ((pv or {}).get("per_date") or {})})
-        _n = sum(len((pv or {}).get("per_date") or {}) for pv in scope["pvs"])
-        st.markdown(
-            f"**Showing: {city if city != ALL_CITIES else f'all {len(by_city) or len(cities or [])} cities together'}**"
-            + (f" · {_n} samples · {_days[0]} – {_days[-1]}" if _days else " · no samples"))
-        try:
-            _evidence(pick, _mk, scope)
-        except Exception as e:                      # never break the view
-            st.caption(f"(weekly view unavailable: {e})")
+    if by_city:
+        from process.assess_evidence import sample_matrix
+        st.caption("One city at a time: a column per sample, a row per amplicon that holds its "
+                   "pairs. A sample counts when its pairs are on 2 or more regions.")
+        st.markdown(MATRIX_LEGEND, unsafe_allow_html=True)
+        for city in sorted(by_city, key=lambda c: c.lower()):
+            try:
+                sc = _scope(city)
+                recs = [x for x in sc["records"]]
+                mx = sample_matrix(_mk, by_city[city], _chk(city), sc["inserts"], sc["sites"],
+                                   recs, sc["cfg"])
+                reported = {a for c in sc["cases"] for a in c["amplicons"]}
+            except Exception as e:                  # never break the view
+                st.caption(f"{city}: could not be drawn ({e})")
+                continue
+            with st.expander(city_sentence(city, mx) + (" · ⚠ primer" if reported else ""),
+                             expanded=len(by_city) == 1):
+                pic = matrix_html(mx, reported)
+                st.markdown(pic or "<span style='color:#6b7280;font-size:13px'>No pair of its "
+                            "own mutations is read here.</span>", unsafe_allow_html=True)
+                # the key starts with hmc_ so the page keeps it when it restarts mid-run
+                if mx["markers"] and st.toggle("Its ★ markers, per sample",
+                                               key=f"hmc_assess_mk_{pick}_{city}"):
+                    st.markdown(matrix_html(mx, markers=True), unsafe_allow_html=True)
     else:
         st.caption("Drawn once the lineage has been checked (part 2).")
     # each region inside loads only when switched on
