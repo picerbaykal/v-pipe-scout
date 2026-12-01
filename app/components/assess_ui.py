@@ -652,6 +652,13 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
         # the key starts with hmc_ so the page keeps it when it restarts mid-run
         city = st.selectbox("City", opts, index=0, key=f"hmc_assess_evidence_city_{pick}")
         scope = overall if city == ALL_CITIES else _scope(city)
+        # what is shown, in words (2026-12-01): the list of amplicons is the
+        # same for every city, so a change of city was not visible
+        _days = sorted({d for pv in scope["pvs"] for d in ((pv or {}).get("per_date") or {})})
+        _n = sum(len((pv or {}).get("per_date") or {}) for pv in scope["pvs"])
+        st.markdown(
+            f"**Showing: {city if city != ALL_CITIES else f'all {len(by_city) or len(cities or [])} cities together'}**"
+            + (f" · {_n} samples · {_days[0]} – {_days[-1]}" if _days else " · no samples"))
         try:
             _evidence(pick, _mk, scope)
         except Exception as e:                      # never break the view
