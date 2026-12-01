@@ -16,7 +16,8 @@ lineage picked, what the page knows about it, in the order of an assessment
                          co-occurrences, by amplicon, with the primers that
                          carry one of its mutations marked (process/
                          assess_evidence.py); the reads of one region, folded
-  4 · Decide             add it to the panel, offered when it is confirmed
+  4 · Decide             add it to the panel, offered as in the tree: confirmed
+                         on the last 4 weeks and seen 3 weeks in a row
 
 Until then these were two tabs with a picker each, "Investigate a variant"
 (components/variant_explorer_ui.py: 1 and 2) and "Signal over time"
@@ -665,14 +666,18 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
                 client, cities, start_date, end_date, default_city, key_prefix, pairs=pairs)
 
     _head(4, "Decide", "What to do with it")
-    grade = (own_check.get("judged") or {}).get("grade")
+    # the tree's own rule for + Add (process.national.weekly: confirmed on the
+    # last 4 weeks, and seen in each of the last 3), so part 2 and part 4 agree
+    wk = (own_check.get("judged") or {}).get("weekly")
     if r["in_panel"]:
         st.caption(f"{pick} is in your panel.")
-    elif grade is None:
+    elif not wk:
         st.caption("No verdict yet: check it in part 2.")
-    elif not (grade or {}).get("confirmed"):
-        st.caption(f"{pick} is not confirmed (2 well-covered cities and 2 weeks are needed), so "
-                   "adding it is not offered.")
+    elif not wk.get("ready"):
+        conf = (wk.get("weeks") or [{}])[-1].get("status") == "confirmed"
+        st.caption(f"{pick}: {'confirmed' if conf else 'not confirmed'} · seen "
+                   f"{wk.get('in_a_row', 0)} of {wk.get('need', 3)} weeks in a row. Adding is "
+                   "offered when it is confirmed and seen 3 weeks in a row.")
     else:
         if st.button(f"Add {pick} to the panel", key=f"{key_prefix}_add"):
             st.session_state[f"acooc_add_variant_pending_{pick}"] = pick

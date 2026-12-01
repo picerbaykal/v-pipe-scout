@@ -250,8 +250,9 @@ def week_ends(d0: str, d1: str, days: int = 28) -> List[str]:
     return out[::-1]
 
 
-def weekly(raw: Dict[str, dict], d0: str, d1: str, cfg: Optional[dict] = None) -> dict:
-    """The grade on the 4 weeks up to each Sunday (2026-10-27), for + Add.
+def _weekly_windows(raw: Dict[str, dict], d0: str, d1: str, cfg: Optional[dict] = None) -> dict:
+    """Until 2026-12-01 the weekly grade; now only for results without pair
+    counts (before 2026-10-26). The grade on the 4 weeks up to each Sunday.
 
     raw: {city: {markers, per_date, dates, quality, own}} — the inputs of
     process.variant_explorer.check_in_data, over the chosen dates d0..d1.
@@ -297,8 +298,9 @@ def weekly(raw: Dict[str, dict], d0: str, d1: str, cfg: Optional[dict] = None) -
             "short": len(weeks) < need, "ready": n >= need}
 
 
-def row_status(wk: Optional[dict]) -> Optional[dict]:
-    """The row's status from its weekly grades (2026-10-27): the decision
+def _row_status_windows(wk: Optional[dict]) -> Optional[dict]:
+    """Until 2026-12-01 the row's status; now for _weekly_windows results.
+    The row's status from its weekly grades (2026-10-27): the decision
     looks at the last weeks, whatever range was chosen; a longer range only
     adds history (cells show the whole range).
 
@@ -332,6 +334,164 @@ def row_status(wk: Optional[dict]) -> Optional[dict]:
     return {"kind": kind, "in_a_row": n, "need": need,
             "last_confirmed": conf[-1] if conf else None,
             "last_found": found[-1] if found else None}
+
+
+def _monday_of(d) -> date:
+    x = date.fromisoformat(str(d)[:10])
+    return x - timedelta(days=x.weekday())
+
+
+def weekly(raw: Dict[str, dict], d0: str, d1: str, cfg: Optional[dict] = None) -> dict:
+    """What was seen in each calendar week, and the verdict on the last ones
+    (2026-12-01), for the weeks squares, the status and + Add.
+
+    Until then each square was the grade on the 28 days up to a Sunday
+    (_weekly_windows). Two neighbouring squares shared 21 of their 28 days,
+    and a window was confirmed on sightings up to four weeks old. SW.2.1,
+    4 Oct - 3 Nov 2026: three single samples (Zürich 21 Sep, Lugano 5 Oct,
+    Basel 12 Oct), nothing in the three weeks after, and the row read "Add ·
+    3 weeks in a row": the same two samples confirmed two windows. PJ.2.1 in
+    the same dates: 1, 0, 2, 2, 4, 6, 5 cities per week (worker/diag_weeks.py).
+
+    raw: {city: {markers, per_date, dates, quality, own}} over d0..d1, the
+    inputs of process.variant_explorer.check_in_data. A city has seen the
+    lineage in a week when a well-covered sample of that week shows its coocs
+    (process.cooc.pair_evidence "positive_well").
+
+    Weeks run Monday to Sunday, from the first to the last week that has a
+    sample. A week without any sample in between is left out, and so
+    is the newest week when fewer than half of the cities have a sample in it
+    and none shows the lineage: batches arrive every two weeks, and data that
+    has not come yet must not read as "gone".
+
+    Verdict as of a week, on the check.confirm_span_weeks (4) weeks up to it:
+      confirmed  seen in >= check.confirm_min_cities (2) cities and in >=
+                 check.confirm_min_weeks (2) weeks, AND seen in one of the
+                 last check.confirm_recent_weeks (2) weeks, AND one city seen
+                 on >= check.confirm_city_samples (2) samples
+      watch      seen in those weeks, not confirmed
+      none       not seen in those weeks
+
+    Returns {weeks: [{start, end, seen: cities that week, thin: cities with
+    its coocs on thin samples only, single: cities with single mutations and
+    no coocs (both shown, never counted), n_pos, n_samples, partial, status,
+    grade: {cities}}], in_a_row, need, ready, short,
+    calendar: True, span, n_cities, recent, last_seen}
+      in_a_row   weeks seen in a row, counted back from the newest
+      ready      the newest week confirmed, and in_a_row >= check.add_weeks (3)
+      short      fewer than `span` weeks have samples: the verdict cannot be
+                 judged
+      recent     seen in one of the last `recent` weeks
+      last_seen  date of the last well-covered sample with its coocs
+    Results without pair counts (before 2026-10-26) keep _weekly_windows."""
+    from process.cooc import _check_cfg
+    from process.variant_explorer import check_in_data
+    c = _check_cfg(cfg)
+    need = int(c.get("add_weeks", 3))
+    span, near = int(c.get("confirm_span_weeks", 4)), int(c.get("confirm_recent_weeks", 2))
+    min_c, min_w = int(c.get("confirm_min_cities", 2)), int(c.get("confirm_min_weeks", 2))
+    rep = int(c.get("confirm_city_samples", 2))
+    pos, days, measured = {}, {}, False
+    thin, single = {}, {}           # shown in the squares, never counted
+    for city, r in (raw or {}).items():
+        if not r or not r.get("markers"):
+            continue
+        ds = sorted({str(d)[:10] for d in (r.get("dates") or [])} | {str(d)[:10] for d in (r.get("per_date") or {})})
+        if not ds:
+            continue
+        d = check_in_data(r["markers"], r.get("per_date") or {}, r.get("dates") or [],
+                          quality=r.get("quality"), own=r.get("own"))
+        pev = (d or {}).get("pairs") or {}
+        measured = measured or bool(pev.get("measured"))
+        days[city] = ds
+        pos[city] = sorted({str(x)[:10] for x in pev.get("positive_well") or []})
+        anyp = {str(x)[:10] for x in pev.get("positive") or []}
+        thin[city] = sorted(anyp - set(pos[city]))
+        single[city] = sorted(str(x)[:10] for x, mark in ((d or {}).get("timeline") or [])
+                              if mark == "present" and str(x)[:10] not in anyp)
+    if not measured:
+        return _weekly_windows(raw, d0, d1, cfg)
+    a, b = _monday_of(d0), _monday_of(d1)
+    weeks, x = [], a
+    while x <= b:
+        end = x + timedelta(days=6)
+        inside = lambda d: x.isoformat() <= d <= end.isoformat()        # noqa: E731
+        sampled = [k for k, ds in days.items() if any(inside(d) for d in ds)]
+        seen = sorted(k for k, ds in pos.items() if any(inside(d) for d in ds))
+        weeks.append({"start": x.isoformat(), "end": end.isoformat(), "seen": seen,
+                      "thin": sorted(k for k, ds in thin.items() if any(inside(d) for d in ds)),
+                      "single": sorted(k for k, ds in single.items() if any(inside(d) for d in ds)),
+                      "n_pos": sum(1 for ds in pos.values() for d in ds if inside(d)),
+                      "n_samples": sum(1 for ds in days.values() for d in ds if inside(d)),
+                      "partial": 0 < len(sampled) * 2 < len(days), "empty": not sampled,
+                      "grade": {"cities": seen}})
+        x += timedelta(days=7)
+    # the calendar runs from the first to the last week that has a sample
+    # (2026-12-01): chosen dates past the newest batch gave every row an
+    # empty last square
+    while weeks and weeks[-1]["empty"]:
+        weeks.pop()
+    while weeks and weeks[0]["empty"]:
+        weeks.pop(0)
+    counted = [w for w in weeks if not w["empty"]]
+    if counted and counted[-1]["partial"] and not counted[-1]["seen"]:
+        counted = counted[:-1]
+    for i, w in enumerate(counted):
+        last = counted[max(0, i - span + 1):i + 1]
+        lo, hi = last[0]["start"], w["end"]
+        cities = {k for u in last for k in u["seen"]}
+        twice = any(sum(1 for d in ds if lo <= d <= hi) >= rep for ds in pos.values())
+        ok = (len(cities) >= min_c and sum(1 for u in last if u["seen"]) >= min_w
+              and any(u["seen"] for u in last[-near:]) and twice)
+        w["status"] = "confirmed" if ok else "watch" if cities else "none"
+    # a week that was left out shows the verdict that stood then
+    prev = "none"
+    for w in weeks:
+        if "status" in w:
+            prev = w["status"]
+        else:
+            w["status"], w["left_out"] = prev, True
+    n = 0
+    for w in reversed(counted):
+        if not w["seen"]:
+            break
+        n += 1
+    newest = counted[-1]["status"] if counted else "none"
+    every = sorted(d for ds in pos.values() for d in ds)
+    return {"weeks": weeks, "in_a_row": n, "need": need, "short": len(counted) < span,
+            "ready": newest == "confirmed" and n >= need, "calendar": True, "span": span,
+            "n_cities": len(days),
+            "recent": any(w["seen"] for w in counted[-near:]),
+            "in_span": any(w["seen"] for w in counted[-span:]),
+            "last_seen": every[-1] if every else None}
+
+
+def row_status(wk: Optional[dict]) -> Optional[dict]:
+    """The row's status from its weeks (process.national.weekly, 2026-12-01):
+
+      add       confirmed, and seen in each of the last check.add_weeks weeks
+      watch     confirmed, or seen in one of the last 2 weeks
+      fading    seen in the last 4 weeks, not in the last 2
+      earlier   seen before the last 4 weeks, or never
+
+    Returns {kind, in_a_row, need, last_confirmed, last_found} or None
+    without weeks; last_found is the date of the last sample with its coocs."""
+    if not (wk or {}).get("calendar"):
+        return _row_status_windows(wk)
+    weeks = wk.get("weeks") or []
+    if not weeks:
+        return None
+    conf = [w["end"] for w in weeks if w["status"] == "confirmed" and not w.get("left_out")]
+    if wk.get("ready"):
+        kind = "add"
+    elif weeks[-1]["status"] == "confirmed" or wk.get("recent"):
+        kind = "watch"
+    elif wk.get("in_span"):
+        kind = "fading"
+    else:
+        kind = "earlier"
+    return {"kind": kind, "in_a_row": int(wk.get("in_a_row", 0)), "need": int(wk.get("need", 3)),
+            "last_confirmed": conf[-1] if conf else None, "last_found": wk.get("last_seen")}
 
 
 def check_start(d0: str, d1: str, cfg: Optional[dict] = None) -> str:

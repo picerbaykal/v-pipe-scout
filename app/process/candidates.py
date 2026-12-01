@@ -39,7 +39,12 @@ def candidate_rows(findings: Dict[str, dict]) -> dict:
         wk = f.get("weekly") or {}
         rows.append({
             "lineage": lin,
-            "status": ("not checked" if not g else "confirmed" if g.get("confirmed") else "early"),
+            # confirmed now (2026-12-01): the verdict on the last weeks
+            # (process.national.weekly), not "2 cities and 2 weeks anywhere in
+            # the dates", which kept a lineage confirmed after it was gone
+            "status": ("not checked" if not g else "confirmed" if (
+                (wk.get("weeks") or [{}])[-1].get("status") == "confirmed" if wk.get("calendar")
+                else g.get("confirmed")) else "early"),
             "cities": list((g or {}).get("cities") or []),
             "thin": list((g or {}).get("cities_thin") or []),
             "weeks": (g or {}).get("weeks"), "n_weeks": (g or {}).get("n_weeks"),

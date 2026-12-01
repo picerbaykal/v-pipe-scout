@@ -1749,6 +1749,10 @@ def _finding_status(v, f, cities, has_children=False):
 def _weeks_text(wk):
     """the weekly grade in words, for the hover (process.national.weekly)"""
     need, n = wk.get("need", 3), wk.get("in_a_row", 0)
+    if wk.get("calendar"):
+        return (f"+ Add when confirmed and seen in each of the last {need} weeks: seen {n} in a "
+                "row" + (f"; under {wk.get('span', 4)} weeks with samples in these dates"
+                         if wk.get("short") else ""))
     days = (_check_cfg_safe() or {}).get("add_days", 28)
     tail = " · ".join(f"{_short_date(w['end'])} {w['status']}" for w in (wk.get("weeks") or [])[-need - 2:])
     return (f"+ Add when {need} weeks in a row are confirmed, each on the {days} days up to that "
@@ -1824,7 +1828,22 @@ def _short_hover(f, cities, rs, wk, why):
     if any; everything else is in the details."""
     weeks = (wk or {}).get("weeks") or []
     conf = [w["end"] for w in weeks if w["status"] == "confirmed"]
-    if rs and rs["kind"] == "add":
+    cal = bool((wk or {}).get("calendar"))
+    seen_last = _short_date(rs["last_found"]) if rs and rs.get("last_found") else "–"
+    if cal and rs and rs["kind"] == "add":
+        l1 = f"Add to panel: confirmed, seen {rs['in_a_row']} weeks in a row"
+    elif cal and rs and rs["kind"] == "fading":
+        l1 = (f"Fading: last seen {seen_last}, not in the last 2 weeks. Compare the clinical "
+              "rows in the details.")
+    elif cal and rs and rs["kind"] == "earlier":
+        l1 = f"Earlier only: last seen {seen_last}, not in the last {wk.get('span', 4)} weeks"
+    elif cal and rs and weeks and weeks[-1]["status"] == "confirmed":
+        l1 = f"Watch: confirmed, seen {rs['in_a_row']} of the {rs['need']} weeks in a row needed"
+    elif cal:
+        l1 = (f"Watch: not confirmed on the {wk.get('span', 4)} weeks to "
+              f"{_short_date(weeks[-1]['end'])} · {_short_reason(f, cities)}"
+              if weeks else f"Watch: {_short_reason(f, cities)}")
+    elif rs and rs["kind"] == "add":
         last = [_short_date(e) for e in conf[-rs["in_a_row"]:]]
         l1 = f"Add to panel: confirmed {rs['in_a_row']} weeks in a row ({', '.join(last)})"
     elif rs and rs["kind"] == "fading":
@@ -1866,6 +1885,58 @@ def _ovw(label, strip):
     return f"<span class='ovw'>{label}{strip}</span>" if strip else label
 
 
+def _calendar_strip(wk, keep=12):
+    """One small bar per calendar week, all cities, newest right (2026-12-01,
+    process.national.weekly): what was seen that week, not a verdict. The
+    height is the number of cities with coocs on a well-covered sample (the
+    full height = every city), so an arrival reads as a rising shape and
+    scattered single samples as low stubs. The colours are the sample
+    squares' own (_kind_style): solid = coocs, striped = coocs on thin
+    samples only, light = single mutations only; a low outline = not seen, a
+    faint one = a week left out (no sample, or the newest with under half of
+    the cities delivered). A line under the weeks the status is computed
+    from. More than `keep` weeks: '⋯' first. Numbers are in the hover."""
+    weeks = wk.get("weeks") or []
+    old, shown = (weeks[:-keep], weeks[-keep:]) if len(weeks) > keep else ([], weeks)
+    ks = _kind_style()
+    total = max(1, int(wk.get("n_cities") or 0), max((len(w.get("seen") or []) for w in weeks),
+                                                     default=1))
+    out = []
+    if old:
+        n_seen = sum(1 for w in old if w.get("seen"))
+        out.append(f"<span class='wkm' data-tip='{len(old)} older {_pl(len(old), 'week')}: coocs in "
+                   f"{n_seen}'>⋯</span>")
+    counted = [i for i, w in enumerate(shown) if not w.get("left_out")]
+    used = counted[-int(wk.get("span", 4)):]
+    lo, hi = (used[0], used[-1]) if used else (len(shown), -1)
+    for i, w in enumerate(shown):
+        n = len(w.get("seen") or [])
+        codes = lambda cs: ", ".join(city_code(c) for c in cs)          # noqa: E731
+        if n:
+            kind, what, h = "coocs", f"coocs in {n} of {total} cities ({codes(w['seen'])})", \
+                6 + round(16 * n / total)
+        elif w.get("thin"):
+            kind, what, h = "coocs, thin sample", f"coocs on thin samples only ({codes(w['thin'])})", 6
+        elif w.get("single"):
+            kind, what, h = "single mutations only", f"single mutations only ({codes(w['single'])})", 6
+        else:
+            kind, what, h = "not seen", "not seen", 3
+        st = ks[kind]
+        if w.get("left_out") and not n:
+            st, h, what = ks["too few reads"], 3, ("no sample" if not w.get("n_samples") else
+                                                   what + " · not all cities delivered, not counted")
+        tip = (f"{_short_date(w['start'])} – {_short_date(w['end'])}: {what}"
+               + (f" · {w.get('n_pos', 0)} of {w.get('n_samples', 0)} samples with coocs"
+                  if w.get("n_samples") else ""))
+        if i == lo:
+            out.append("<span style='display:inline-flex;gap:2px;align-items:flex-end;"
+                       "padding-bottom:2px;margin-bottom:-3.5px;border-bottom:1.5px solid #6b7280'>")
+        out.append(f"<i style='{st};height:{h}px' data-tip='{_e(tip)}'></i>")
+        if i == hi:
+            out.append("</span>")
+    return f"<span class='wks' style='align-items:flex-end;height:22px'>{''.join(out)}</span>"
+
+
 def _weeks_strip(wk, keep=12):
     """The weekly grades as small squares, newest right (2026-10-27): each =
     the 4 weeks up to that Sunday; solid confirmed, light found, empty not
@@ -1873,6 +1944,8 @@ def _weeks_strip(wk, keep=12):
     weeks = (wk or {}).get("weeks") or []
     if len(weeks) < 2:
         return ""
+    if (wk or {}).get("calendar"):
+        return _calendar_strip(wk, keep)
     sty = {"confirmed": f"background:{GREEN}", "watch": "background:#c0dd97",
            "none": "background:#fff;box-shadow:inset 0 0 0 1px #d1d5db"}
     word = {"confirmed": "confirmed", "watch": "found, not confirmed", "none": "not found"}
@@ -1904,7 +1977,11 @@ def _frames_note(findings, panel_weekly, dates):
     return (f"<div class='dim' style='font-size:12.5px;margin:4px 0 2px'>cells: the chosen dates, "
             f"{_e(_short_date(dates[0]))} – {_e(_short_date(dates[1]))} · status: the last weeks"
             + (f", up to {_e(_short_date(last))}" if last else "")
-            + " (each square: the 4 weeks up to a Sunday)</div>")
+            + (" (each bar: one calendar week, all cities; the line marks the weeks the "
+               "status uses)</div>"
+               if any((wk or {}).get("calendar") for wk in list((panel_weekly or {}).values())
+                      + [f.get("weekly") for f in (findings or {}).values()])
+               else " (each square: the 4 weeks up to a Sunday)</div>"))
 
 
 def _add_note(findings):
@@ -1916,6 +1993,11 @@ def _add_note(findings):
         return ""
     c = _check_cfg_safe() or {}
     need, days = int(c.get("add_weeks", 3)), int(c.get("add_days", 28))
+    if any(w.get("calendar") for w in wks):
+        span = max(int(w.get("span", 4)) for w in wks)
+        fit = max(sum(1 for x in (w.get("weeks") or []) if not x.get("left_out")) for w in wks)
+        return (f"<div class='dim' style='font-size:12.5px;margin:4px 0 6px'>Found lineages · the "
+                f"status needs {span} weeks with samples: these dates have {fit}</div>")
     fit = max(len(w.get("weeks") or []) for w in wks)
     return (f"<div class='dim' style='font-size:12.5px;margin:4px 0 6px'>Found lineages · + Add needs "
             f"{need} weeks in a row confirmed: these dates allow {fit} "
@@ -2088,7 +2170,10 @@ def _finding_overview(v, f, cities, current_panel, has_children=False):
                                     f"{sz_txt}", "background:#fef2f2;color:#b91c1c;"), strip),
                     hover, RED, RED, "filled")
         if rs and rs["kind"] == "fading":
-            return (kind, _ovw(_ovb(f"<b>Fading</b> · last confirmed {_e(_short_date(rs['last_confirmed']))}",
+            _when = (f"last seen {_e(_short_date(rs['last_found']))}"
+                     if (wk or {}).get("calendar") and rs.get("last_found")
+                     else f"last confirmed {_e(_short_date(rs['last_confirmed']))}")
+            return (kind, _ovw(_ovb(f"<b>Fading</b> · {_when}",
                                     "color:#6b7280;box-shadow:inset 0 0 0 1px #e5e7eb;"), strip),
                     hover, "#d1d5db", "#6b7280", "ring")
         if rs and rs["kind"] == "earlier":
@@ -2097,7 +2182,9 @@ def _finding_overview(v, f, cities, current_panel, has_children=False):
                                     "color:#6b7280;box-shadow:inset 0 0 0 1px #e5e7eb;"), strip),
                     hover, "#d1d5db", "#6b7280", "ring")
         # confirmed in the newest weeks, not yet in a row: say how far it got
-        reason = (f"confirmed {rs['in_a_row']} of {rs['need']} weeks"
+        reason = ((f"confirmed · {rs['in_a_row']} of {rs['need']} weeks in a row"
+                   if (wk or {}).get("calendar") else
+                   f"confirmed {rs['in_a_row']} of {rs['need']} weeks")
                   if rs and (wk or {}).get("weeks") and wk["weeks"][-1]["status"] == "confirmed"
                   else _short_reason(f, cities))
         return (kind, _ovw(_ovb(f"<b>Watch</b> <span style='color:#4b5563'>· {_e(reason)}</span>{sz_txt}",
@@ -2937,18 +3024,26 @@ _LEGEND_ROWS = (
         "the old vote of single mutations</span>",
     ])
     + _lrow("Overview · all cities, the last weeks", [
-        "<b>confirmed</b> = in the 4 weeks up to a Sunday, coocs in 2 or more well-covered "
-        "cities and in 2 or more weeks · thin cities are shown, not counted",
-        "<b>weeks squares</b> = one per Sunday, newest right: <span class='wks'><i style='background:"
-        + GREEN + "'></i></span> confirmed · <span class='wks'><i style='background:#c0dd97'></i>"
-        "</span> found · <span class='wks'><i style='background:#fff;box-shadow:inset 0 0 0 1px "
-        "#d1d5db'></i></span> not found · the status reads 7 weeks back, whatever dates you chose",
-        _ld(f"background:{RED}", "<b>Add</b> · N weeks in a row: confirmed 3 Sundays in a row → + Add"),
-        _ld(f"border:2px solid {RED}", "<b>Watch</b> · why: found, not ready (1 city, thin "
-            "samples only, k of 3 weeks)"),
-        _ld("border:2px solid #d1d5db", "<b>Fading</b> · last confirmed … · no coocs here "
-            "since then — going away, or too little of it reaches these samples: compare the "
-            "clinical rows in the details · <b>Earlier only</b> · last seen …"),
+        "<b>seen in a week</b> = its coocs on a well-covered sample of that week (Monday to "
+        "Sunday) · thin samples are shown, not counted",
+        "<b>confirmed</b> = on the last 4 weeks: seen in 2 or more cities and 2 or more weeks, "
+        "seen in one of the last 2 weeks, and one city seen on 2 or more samples",
+        "<b>weeks bars</b> = one per calendar week, all cities, newest right; the height is the "
+        "number of cities with coocs, the colours are the sample squares': <span class='wks' "
+        "style='align-items:flex-end'><i style='background:" + GREEN + ";height:8px'></i>"
+        "<i style='background:" + GREEN + ";height:20px'></i></span> coocs in few or many cities · "
+        "<span class='wks' style='align-items:flex-end'><i style='background:#c0dd97;height:6px'></i>"
+        "</span> single mutations only · <span class='wks' style='align-items:flex-end'><i style='"
+        "background:#fff;box-shadow:inset 0 0 0 1px #d1d5db;height:3px'></i></span> not seen · line "
+        "= the 4 weeks the status uses · only coocs on well-covered samples count · hover a bar for "
+        "its numbers",
+        _ld(f"background:{RED}", "<b>Add</b> · N weeks in a row: confirmed, and seen in each of "
+            "the last 3 weeks → + Add"),
+        _ld(f"border:2px solid {RED}", "<b>Watch</b> · why: seen in the last 2 weeks, not ready "
+            "(1 city, thin samples only, k of 3 weeks in a row)"),
+        _ld("border:2px solid #d1d5db", "<b>Fading</b> · last seen …: in the last 4 weeks, not "
+            "in the last 2 · <b>Earlier only</b> · last seen …: not in the last 4 weeks · compare "
+            "the clinical rows in the details"),
         _ld(f"background:{GREEN}", "<b>In panel</b> · seen in k of n cities · confirmed: "
             "seen = this lineage <b>or its children not in the panel</b>; a found child takes its "
             "share out once added"),
