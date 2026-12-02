@@ -173,6 +173,21 @@ def _render_tree_info() -> None:
     else:
         line = f"Pango tree: Nextclade, {built}" + (
             " · couldn't check for updates" if chk.get("error") else "")
+    # Nextstrain clades named since the checked-in tree (2026-12-01): the
+    # lineage each starts at gets a tag in the results tree
+    try:
+        from api.pango_loader import new_clades as _new_clades
+        _nc = _new_clades()
+    except Exception as _e:
+        logger.warning(f"new clades: {_e}")
+        _nc = {}
+    if _nc:
+        from api.pango_loader import clades_known_date as _ckd, clades_known_last as _ckl
+        _since, _last = _ckd(), _ckl()
+        line += (f" · {len(_nc)} Nextstrain clade{'' if len(_nc) == 1 else 's'} named "
+                 + (f"since {_fmt_day(_since)}" if _since else f"after {_last}" if _last
+                    else "since this app was set up")
+                 + ": " + ", ".join(f"{c} ({v})" for c, v in _nc.items()))
     st.caption(line)
     if chk.get("newer") or (chk.get("checked") and not t.get("tree_updated")):
         if st.button("Update tree", key="acooc_update_tree",
@@ -1629,10 +1644,24 @@ def app():
                             if _c.get("node"):
                                 _found_in.setdefault(_c["node"], set()).add(_l)
                 _ran_pan = set(_run_panel)
+                # the lineage a NEW Nextstrain clade starts at is checked in
+                # every city too, named by a scan or not (2026-12-01): a clade
+                # is named when it is large worldwide, so "not seen" here is
+                # worth a look. First in the list, so the cap can't drop it.
+                try:
+                    from api.pango_loader import new_clades as _new_clades
+                    _clade_new = {_v: _c for _c, _v in _new_clades().items() if _v not in _ran_pan}
+                except Exception as _e:
+                    logger.warning(f"new clades: {_e}")
+                    _clade_new = {}
+                for _n in _clade_new:
+                    _found_in.setdefault(_n, set())
+                st.session_state["acooc_xcheck_clades"] = dict(_clade_new)
                 _xmax = int(get_cooc_setting("lists.cross_check_max", default=40))
                 for _l in location_names:
-                    _miss_all = sorted(n for n, cs in _found_in.items()
-                                       if _l not in cs and n not in _ran_pan)
+                    _miss_all = sorted((n for n, cs in _found_in.items()
+                                        if _l not in cs and n not in _ran_pan),
+                                       key=lambda n: (n not in _clade_new, n))
                     _miss = _miss_all[:_xmax]
                     if len(_miss_all) > _xmax:
                         logger.warning(f"Cross-check {_l}: checking {_xmax} of "
@@ -2564,6 +2593,19 @@ def app():
                         # (2026-11-04): not also a found row until the next scan
                         for _v in [v for v in _findings if v in set(_run_panel)]:
                             _findings.pop(_v)
+                        # the lineage of a new Nextstrain clade (2026-12-01): a row
+                        # of its own from the cross-check when no scan named it;
+                        # a row a scan did name only gets the mark. Only once the
+                        # cross-check that included it is in for every city.
+                        _xres = st.session_state.get("acooc_xcheck_results") or {}
+                        for _v, _c in (st.session_state.get("acooc_xcheck_clades") or {}).items():
+                            if _v in set(_run_panel):
+                                continue
+                            if _v not in _findings:
+                                if not location_names or not all(_l in _xres for _l in location_names):
+                                    continue
+                                _findings[_v] = _f({"node": _v, "per_city": {}}, "1 day")
+                            _findings[_v]["clade"] = _c
 
                     # ---- unnamed signal: novel patterns grouped by mutations ----
                     _nov = {}   # mutations -> {city: days}
@@ -2613,8 +2655,8 @@ def app():
                     # rows go flat into the closed line under the tree
                     _fold = set()
                     for _n, _fx in _findings.items():
-                        if _fx.get("status") in ("named", "family"):
-                            continue
+                        if _fx.get("status") in ("named", "family") or _fx.get("clade"):
+                            continue      # a new clade's row always stays in the tree
                         try:
                             if _vt._finding_status(_n, _fx, _cities_all)[0] == "folded":
                                 _fold.add(_n)
@@ -2796,7 +2838,23 @@ def app():
                     _swell = {_c: {str(_d)[:10]: bool(_wc_q(_q)) for _d, _q in
                                    ((_cr_all.get(_c) or {}).get("sample_qc") or {}).items()}
                               for _c in _cities_all}
+                    try:
+                        from api.pango_loader import (clade_lineages as _clade_lineages,
+                                                      clades_known_date as _ckd,
+                                                      clades_known_last as _ckl,
+                                                      new_clades as _new_clades)
+                        _ncl = {_v: _c for _c, _v in _new_clades().items()}
+                        _cla = {_v: _c for _c, _v in _clade_lineages(
+                            cached_get_pango_loader().get_raw_data()).items()}
+                        _csince = (f"{_fmt_day(_ckd())}, the date of the tree this app was set up with"
+                                   if _ckd() else
+                                   f"{_ckl()}, the last clade in the tree this app was set up with"
+                                   if _ckl() else None)
+                    except Exception as _e:
+                        logger.warning(f"clades: {_e}")
+                        _ncl, _cla, _csince = {}, {}, None
                     _view = _vt.build(_cities_all, _tcity, _rows, _verdicts_by_city, _findings,
+                                      new_clades=_ncl, clades=_cla, clades_since=_csince,
                                       trial=_tr_all, trial_note=_tr_note, trial_stats=_tr_st,
                                       sample_well=_swell if any(_swell.values()) else None,
                                       clinical={k: x for k, x in _clin.items() if x is not None} or None,

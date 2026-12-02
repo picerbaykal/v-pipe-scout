@@ -103,6 +103,84 @@ def tree_info(summary_path: str | Path | None = None) -> dict:
             "source": m.get("source", "nextclade"), "tree_updated": m.get("tree_updated"),
             "etag": m.get("etag"), "mtime": mtime}
 
+def clade_lineages(summary: dict) -> dict:
+    """{Nextstrain clade: the lineage it starts at} from a tree file
+    (2026-12-01). build_summary_from_tree stores each lineage's clade in
+    "nextstrainClade"; a clade starts at the lineage whose parent carries
+    another clade (26F -> PJ.2.1, 25C -> XFG). "recombinant" is a label, not
+    a clade, and is left out. Should a clade start at several lineages, the
+    one highest in the tree (fewest levels in its unaliased name) is taken."""
+    tops: dict[str, list] = {}
+    for lin, e in (summary or {}).items():
+        if not isinstance(e, dict):
+            continue
+        c = e.get("nextstrainClade") or ""
+        if not c or c == "recombinant":
+            continue
+        par = e.get("parent") or ""
+        pc = (summary.get(par) or {}).get("nextstrainClade") if par else None
+        if pc != c:
+            tops.setdefault(c, []).append(lin)
+
+    def depth(lin: str):
+        return (str((summary.get(lin) or {}).get("unaliased") or lin).count("."), lin)
+    return {c: min(ls, key=depth) for c, ls in tops.items()}
+
+
+_CLADE_MEMO: dict = {}
+
+
+def clades_known_date() -> str | None:
+    """The date the list of known clades is from: when Nextclade built the
+    checked-in tree (its side file), or None without one. "New" on the page
+    means named after this date (2026-12-01)."""
+    d = read_tree_meta(PANGO_SUMMARY_DEFAULT).get("tree_updated")
+    return str(d)[:10] if d else None
+
+
+def new_clades(use_path: str | Path | None = None,
+               base_path: str | Path | None = None) -> dict:
+    """Nextstrain clades the tree in use has and the checked-in tree does not:
+    {clade: lineage it starts at} (2026-12-01). The checked-in tree
+    (app/data/pango_summary.json) is the list of clades already known; a
+    clade stops being new when that file is updated and committed. {} when
+    the tree in use IS the checked-in one, when either file can't be read, or
+    when the checked-in tree carries no clades at all (built before the
+    field: every clade would look new). Remembered until a file changes."""
+    use = Path(use_path) if use_path else get_pango_summary_path()
+    base = Path(base_path) if base_path else PANGO_SUMMARY_DEFAULT
+    if use == base:
+        return {}
+    try:
+        key = (str(use), use.stat().st_mtime, str(base), base.stat().st_mtime)
+    except OSError:
+        return {}
+    if key not in _CLADE_MEMO:
+        try:
+            with base.open("r", encoding="utf-8") as f:
+                known = set(clade_lineages(json.load(f)))
+            with use.open("r", encoding="utf-8") as f:
+                now = clade_lineages(json.load(f))
+            out = {c: v for c, v in now.items() if c not in known} if known else {}
+            # the last clade known: codes are a year and a letter, so they sort
+            coded = sorted(c for c in known if re.match(r"^\d\d[A-Z]$", c))
+            _CLADE_MEMO["last"] = coded[-1] if coded else None
+        except Exception:
+            out = {}
+        last = _CLADE_MEMO.get("last")
+        _CLADE_MEMO.clear()
+        _CLADE_MEMO[key], _CLADE_MEMO["last"] = dict(sorted(out.items())), last
+    return dict(_CLADE_MEMO[key])
+
+
+def clades_known_last() -> str | None:
+    """The last clade of the checked-in tree ("26B"), or None. What "new" is
+    measured against when that tree has no build date (2026-12-01: the
+    repository's tree has no side file, so clades_known_date() is None)."""
+    new_clades()
+    return _CLADE_MEMO.get("last")
+
+
 class PangoLoader:
     """
        Load and process lineage mutation signatures from pango_summary.json.

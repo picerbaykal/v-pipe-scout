@@ -31,7 +31,7 @@ from pathlib import Path
 GREEN = "#16a34a"          # panel variant present
 AMBER = "#f59e0b"          # panel variant not found (fill / dot)
 AMBER_T = "#b45309"        # … as text
-VIOLET = "#7c3aed"         # no longer drawn (2026-10-14: one colour = one meaning)
+VIOLET = "#7c3aed"         # a new Nextstrain clade's tag (.ncl, 2026-12-01); nothing else
 GREY = "#9ca3af"           # no ★ marker / no data
 RED = "#dc2626"            # found, not in panel
 BLUE = "#2563eb"           # novel
@@ -126,7 +126,13 @@ CSS = """
 .vt .nl { color:#166534; font-size:13.5px; }
 .vt .nl .mono { font-size:13px; }
 .vt .grp-root { color:#6b7280; font-size:12.5px; font-weight:700; letter-spacing:.02em; }
-.vt .chip { font-size:11px; padding:0 7px; border-radius:8px; margin-left:6px; vertical-align:1px;
+/* the Nextstrain clade that starts at a lineage (2026-12-01): its code only,
+   grey outline; violet when the checked-in tree does not have it yet. Violet
+   is used for nothing else on the page */
+.vt .ncl, .lg .ncl { font-size:11px; padding:0 5px; border-radius:8px; margin-left:6px; vertical-align:1px;
+           color:#6b7280; box-shadow:inset 0 0 0 1px #d1d5db; white-space:nowrap; }
+.vt .ncl.new, .lg .ncl.new { background:#ede9fe; color:#5b21b6; font-weight:600; box-shadow:none; }
+.vt .chip, .lg .chip { font-size:11px; padding:0 7px; border-radius:8px; margin-left:6px; vertical-align:1px;
             background:#f1efe8; color:#5f5e5a; }
 .vt .add { font:inherit; font-size:12.5px; font-weight:600; margin-left:9px; padding:0 9px; line-height:20px;
            border-radius:10px; border:1.5px solid #dc2626; color:#dc2626; background:#fff; cursor:pointer;
@@ -170,6 +176,7 @@ CSS = """
 .lg .wks i { display:inline-block; width:10px; height:13px; border-radius:2px; }
 .lg .t { color:#6b7280; font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.03em;
          min-width:52px; }
+.lg.lgs .t { font-size:11px; min-width:40px; }
 .lg span.i { display:inline-flex; align-items:center; gap:6px; }
 .lg .c { font-style:normal; display:inline-flex; align-items:center; justify-content:center; width:24px; height:19px;
          border-radius:4px; font-size:12px; font-weight:700; box-sizing:border-box; }
@@ -2160,6 +2167,22 @@ def _size_tip(shares, stats=None):
 def _finding_overview(v, f, cities, current_panel, has_children=False):
     kind, why = _finding_status(v, f, cities, has_children)
     pc = f.get("per_city") or {}
+    if f.get("clade") and kind in ("folded", "suggested"):
+        # the lineage a new Nextstrain clade starts at, checked in every city
+        # because of the clade (2026-12-01): its row stays in the tree, says
+        # what was read of it, and names the rows below it (the clade covers
+        # them: RF.5 can read "not seen" while RF.5.4 is counted)
+        has_chk = any((d or {}).get("check") for d in pc.values())
+        txt = ("can't be checked" if not has_chk else
+               "not seen in any city" if why == "its own mutations not seen anywhere" else why)
+        below = f.get("below") or {}
+        line = " · ".join(f"{k}: {', '.join(vs)}" for k, vs in below.items() if vs)
+        return ("suggested",
+                _ovb(_e(txt) + (f"<span class='shr'>below it · {_e(line)}</span>" if line else ""),
+                     "color:#6b7280;"),
+                f"checked in every city because Nextstrain clade {f['clade']} starts at {v}; "
+                "no deep scan named it" + (f"\nrows below it in this tree · {line}" if line else ""),
+                "#d1d5db", "#6b7280", "ring")
     if kind == "covered":
         desc = f.get("descendants") or []
         by = ", ".join(desc[:2]) + (f" +{len(desc) - 2}" if len(desc) > 2 else "")
@@ -2284,7 +2307,8 @@ def _finding_cells(v, f, cities, sel):
                 style = S_FAMILY
             fi = ", ".join(city_name(x) for x in d.get("found_in") or [])
             out.append(_cell(label, style, _cell_tip(
-                v, city_name(c), chk, f" · checked here because found in {fi}"), c == sel))
+                v, city_name(c), chk, f" · checked here because found in {fi}" if fi else ""),
+                c == sel))
             continue
         if chk and d.get("investigate"):
             # "Investigate a variant" (2026-10-27): no deep scan behind it,
@@ -2570,6 +2594,30 @@ def _branch_rows(r, v, items, cities, sel, gid, last_ok=True):
     return out
 
 
+def _rows_below(v, rows, verdicts, findings, cities, parent):
+    """{"seen": [...], "not counted": [...]}: the panel and found rows of the
+    tree that are below lineage v, by whether a city counts them (2026-12-01,
+    for the row of a new clade's lineage)."""
+    out = {"seen": [], "not counted": []}
+    for r in rows:
+        n = r.get("node")
+        if n == v or r.get("kind") not in ("panel", "panel_ot", "finding"):
+            continue
+        x, hops = n, 0
+        while x in (parent or {}) and x != v and hops < 60:
+            x, hops = parent[x], hops + 1
+        if x != v:
+            continue
+        if r["kind"] == "finding":
+            if n not in findings or findings[n].get("status") in ("named", "family"):
+                continue
+            seen = _finding_status(n, findings[n], cities)[0] == "new"
+        else:
+            seen = any(_city_seen((verdicts.get(c) or {}).get(n) or {}) for c in cities)
+        out["seen" if seen else "not counted"].append(n)
+    return out
+
+
 def _near_rows(r, v, changes, cities, sel, gid, n_cols):
     """The folded "± 1 change" rows under panel variant v (hidden until its
     tag is clicked)."""
@@ -2624,7 +2672,7 @@ def build(cities, sel, rows, verdicts, findings, current_panel, ot=(),
           broad_total=None, named_hidden=0, quality=None, panel_weekly=None,
           dates=None, clinical=None, pango_parent=None, sample_well=None,
           trial=None, trial_note=None, trial_stats=None,
-          pattern_clinical=None, signature_of=None) -> str:
+          pattern_clinical=None, signature_of=None, new_clades=None, clades=None, clades_since=None) -> str:
     """cities: city names in column order; sel: the chosen city.
     rows: components.abundance_cooc_tree.tree_rows(...).
     verdicts: {city: {variant: {state, reason, n_present, n_measured, n_markers}}}.
@@ -2649,8 +2697,19 @@ def build(cities, sel, rows, verdicts, findings, current_panel, ot=(),
       of them, or None (process.clinical.fetch_carriers), for the recurring
       unassigned patterns; signature_of: lineage -> its signature mutations.
       A pattern whose carrier is a row of the tree gets a branch row under it
-      ("No name yet", 2026-11-04)."""
+      ("No name yet", 2026-11-04).
+    clades: {lineage: Nextstrain clade} for the lineages a clade starts at
+      (api.pango_loader.clade_lineages): that row gets the clade's code after
+      its name, "25C", grey (2026-12-01). new_clades: the same for the clades
+      the tree in use has and the checked-in tree does not
+      (api.pango_loader.new_clades): "26F new", violet. clades_since: what
+      "new" is measured against, as words for the tag's hover ("26B, the last
+      clade in the tree this app was set up with"). A tag only: the row's
+      cells and status are computed as for every other row. Short on purpose:
+      the name cell also holds OT, a recombinant's parents and the ± tags."""
     nn = _num()
+    new_clades = new_clades or {}
+    clades = dict(clades or {}, **new_clades)
     near_max = _list_max("near_changes_max", 8)
     near = near or {}
     data_until = data_until or {}
@@ -2733,6 +2792,13 @@ def build(cities, sel, rows, verdicts, findings, current_panel, ot=(),
     for r in rows:
         v, kind = r["node"], r["kind"]
         chips = " <span class='chip'>OT</span>" if v in ot and kind not in ("spine", "group") else ""
+        if v in clades and kind not in ("spine", "group"):
+            _new = v in new_clades
+            chips += (f"<span class='ncl{' new' if _new else ''}' data-tip='Nextstrain clade "
+                      f"{_e(clades[v])} starts at {_e(v)}: {_e(v)} and the lineages below it."
+                      + ((f" New: named after {_e(clades_since)}." if clades_since else
+                          " New: not in the tree this app was set up with.") if _new else "")
+                      + f"'>{_e(clades[v])}{' new' if _new else ''}</span>")
         if r.get("parents"):
             chips += (f"<span class='par' data-tip='{_e(r.get('parents_tip', ''))}'>"
                       f"{_e(r['parents'])}</span>")
@@ -2766,6 +2832,8 @@ def build(cities, sel, rows, verdicts, findings, current_panel, ot=(),
             ev = _det_link(dgid) if drow else ""
         elif kind == "finding" and v in findings:
             f = findings[v]
+            if f.get("clade"):
+                f = dict(f, below=_rows_below(v, rows, verdicts, findings, cities, pango_parent))
             # new / covered / suggested, from all cities (2026-10-20); a
             # suggestion its own mutations don't support where the reads
             # suggested it is folded into one line under the tree
@@ -2787,6 +2855,11 @@ def build(cities, sel, rows, verdicts, findings, current_panel, ot=(),
             _chk = {c: p_["check"] for c, p_ in (f.get("per_city") or {}).items()
                     if (p_ or {}).get("check")}
             cells = _finding_cells(v, f, cities, sel)
+            if f.get("clade") and not _chk:
+                # no marker to read in any city: said once across the city
+                # columns, as for a panel row (KP.2), not six dashes
+                cells = (f"<td class='nomk' colspan='{len(cities)}'>no mutation of its own — "
+                         "all are shared with other lineages checked</td>")
             ev = ""
             family = fkind == "covered"
             its = (f.get("itself") or {}).get(sel)
@@ -2925,7 +2998,7 @@ def build(cities, sel, rows, verdicts, findings, current_panel, ot=(),
                        f"<span class='dim'>{_rlab}</span>", n_cols,
                        [_pattern_row(m, d, cities, sel, S_NOVEL, S_NOVEL1, BLUE, nov_ev_for(m, d), "seen",
                                      ov=_clin_ov(*rec_clin[tuple(m)]) if tuple(m) in rec_clin else "")
-                        for m, d in rec], open_=True)
+                        for m, d in rec], open_=False)   # closed like the other groups (2026-12-01)
         one_lab = ("seen, not recurring" if sample_well is not None
                    else "1 day" if ed == 2 else f"1–{ed - 1} days")
         body += _group("none", f"<b style='color:{BLUE}'>Unassigned, {one_lab} ({len(one)})</b> "
@@ -2960,7 +3033,8 @@ def build(cities, sel, rows, verdicts, findings, current_panel, ot=(),
             body.append(f"<tr class='note'><td colspan='{n_cols}'>+ more small unassigned patterns "
                         f"({novel_rest} reads, summed over cities and days) — not listed</td></tr>")
 
-    return (CSS + SHORT_LEGEND + _frames_note(findings, panel_weekly, dates) + _add_note(findings)
+    return (CSS + _short_legend((clades_since or '').split(',')[0] or None)
+            + _frames_note(findings, panel_weekly, dates) + _add_note(findings)
             + (f"<div class='dim' style='font-size:12.5px;margin:2px 0 6px'>{trial_note}</div>"
                if trial_note else "")
             + f"<div class='vtw'><table class='vt'><thead>{head}</thead>"
@@ -3095,6 +3169,11 @@ _LEGEND_ROWS = (
         _ld("border:2px solid #9ca3af", "names the deep scan suggested without coocs of their own: "
             "one closed line under the tree"),
         _ld(f"border:2px solid {TRACKED}", "OT, not selected"),
+        "<span class='ncl' style='margin-left:0'>25C</span>the Nextstrain clade that starts at this "
+        "lineage and covers the lineages below it · <span class='ncl new' style='margin-left:0'>26F "
+        "new</span>a clade Nextstrain named after the last one in the tree this app was set up "
+        "with (which one: the tag's hover, and under the variant tree on the left) · a tag only, "
+        "the row is checked as every other",
     ])
     + _lrow("Details · click a cell or details ▸", [
         "<b>weeks</b>: wastewater samples with coocs; Europe and World clinical sequences "
@@ -3127,32 +3206,46 @@ _LEGEND_ROWS = (
     ])
 )
 
-# The full legend now lives behind "ⓘ How to read this page" above the tabs
-# (components.how_to_read, 2026-10-13); the table keeps one short line on top,
-# always in view, with the cell colours you need while reading the tree.
-SHORT_LEGEND = (
-    "<div class='lg lgs'><div class='row'>"
-    + "<span class='i'><b>cells</b>: samples with 2 or more separate coocs (its own mutations "
-      "together on the same reads) only its family has / samples read</span>"
-    + f"<span class='i'><i class='c' style='width:auto;padding:0 6px;{S_YES}'>2/8</i>seen</span>"
-    + f"<span class='i'><i class='c' style='width:auto;padding:0 6px;{S_YES}{_LOWQ_CELL}'>1/8</i>"
-      "seen, only on thin samples</span>"
-    + f"<span class='i'><i class='c' style='width:auto;padding:0 6px;{S_SINGLE}'>0/8</i>"
-      "only single mutations seen (weaker)</span>"
-    + f"<span class='i'><i class='c' style='width:auto;padding:0 6px;{S_NO}'>0/8</i>not seen</span>"
-    + f"<span class='i'><i class='c' style='width:auto;padding:0 6px;{S_OPEN}'>0/4</i>undecided</span>"
-    + f"<span class='i'><i class='c' style='width:auto;padding:0 6px;{S_NOMARK}'>·</i>can't be checked</span>"
-    + "<span class='i dim'>results without pair counts: " + _lc({"n_markers": 3, "n_measured": 3, "n_present": 3})
-    + "seen : not seen (couldn't answer)</span>"
-    + "<span class='i'><span class='cal'><i style='background:" + GREEN + ";" + _LOWQ
-    + "'></i></span>low coverage</span>"
-    + _ld(f"background:{GREEN}", "in panel")
-    + _ld(f"background:{AMBER}", "in panel, not seen in any city")
-    + _ld(f"background:{RED}", "add to panel")
-    + _ld(f"border:2px solid {RED}", "watch")
-    + _ld("border:2px solid #d1d5db", "fading / covered / suggested")
-    + "<span class='dim'>click a cell for its details · click a name for its evidence (step 4)</span>"
-    + "</div></div>")
+# The legend (2026-12-01, rewritten): three short rows above the tree, in the
+# page's current words (counted, not "seen"; tags; no entry for results saved
+# before pair counts, nor for the rare grey "·" cell, no pairs to read: its
+# hover says it). Everything else is in the hovers. new_after: what a new
+# clade is measured against ("26B"), from build().
+def _short_legend(new_after=None) -> str:
+    ring = lambda col: f"border:2px solid {col}"                      # noqa: E731
+    tag = lambda cls, txt: f"<span class='{cls}' style='margin-left:0'>{txt}</span>"   # noqa: E731
+    return (
+        "<div class='lg lgs'>"
+        + _lrow("Cells", [
+            "<b>k/n</b> samples counted / samples read · counted = its pairs on 2 or more amplicons",
+            _chip(S_YES, "2/8") + "counted",
+            _chip(S_YES + _LOWQ_CELL, "1/8") + "thin samples only",
+            _chip(S_SINGLE, "0/8") + "seen, none counted",
+            _chip(S_NO, "0/8") + "not seen",
+            _chip(S_OPEN, "0/4") + "undecided",
+        ])
+        + _lrow("Rows", [
+            _ld(f"background:{GREEN}", "in panel, confirmed"),
+            _ld(ring(GREEN), "in panel, not confirmed"),
+            _ld(f"background:{AMBER}", "in panel, not seen"),
+            _ld(f"background:{RED}", "Add"),
+            _ld(ring(RED), "Watch"),
+            _ld(ring("#d1d5db"), "fading, covered or not counted"),
+        ])
+        + _lrow("Tags", [
+            tag("chip", "OT") + " officially tracked",
+            tag("ncl", "25C") + " Nextstrain clade that starts here",
+            tag("ncl new", "26F new") + (f" named after {_e(new_after)}" if new_after
+                                         else " not in the tree this app was set up with"),
+            "<span style='color:#166534'>◆</span> panel lineage ± 1 change",
+            f"<span style='color:{BLUE}'>◇</span> branch without a name",
+            "<span class='dim'>hover anything for its numbers · click a cell for its details, "
+            "a name for its evidence</span>",
+        ])
+        + "</div>")
+
+
+SHORT_LEGEND = _short_legend()
 
 
 def legend_full_html() -> str:
