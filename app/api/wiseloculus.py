@@ -49,7 +49,14 @@ class WiseLoculusLapis(Lapis):
             APIError with user-friendly message
         """
         error_msg = str(error)
-        
+
+        # a timeout has no text of its own (2026-12-03): "Connection error
+        # fetching sampling dates: " ended in nothing and named no cause
+        if isinstance(error, (asyncio.TimeoutError, TimeoutError)):
+            return APIError(
+                "The data server did not answer in time"
+                + (f" ({context})" if context else "") + ". It may be busy.",
+                details=error_msg or "timeout")
         if "too many open files" in error_msg.lower():
             return APIError(
                 f"Too many concurrent connections to the API server. This can happen when querying many locations or a long date range. Try reducing the date range or querying fewer locations at once",
@@ -1290,7 +1297,36 @@ class WiseLoculusLapis(Lapis):
     # Wastewater is sampled ~2x/week: get_tallymut fetches the real sampling
     # dates first, then asks /component/nucleotideMutationsOverTime for them.
 
+    # The sampling-dates request is the first one of every task and was the
+    # only one with a single try (2026-12-03): on 2 Dec one answer later than
+    # 30 s ended Zürich's deep scan. Tried again after a timeout, a dropped
+    # connection or a gateway error, as the read requests are.
+    _DATES_RETRY_WAITS = (3, 10)   # seconds before the 2nd and the 3rd try
+
     async def _get_sampling_dates(
+        self,
+        locationName: str,
+        date_range: Tuple[datetime, datetime],
+    ) -> List[str]:
+        """_get_sampling_dates_once, tried up to 3 times. Any other error, or
+        the last failure, is raised."""
+        waits = list(self._DATES_RETRY_WAITS)
+        while True:
+            try:
+                return await self._get_sampling_dates_once(locationName, date_range)
+            except APIError as e:
+                txt = f"{e} {getattr(e, 'details', '') or ''}".lower()
+                transient = (getattr(e, "status_code", None) in (502, 503, 504)
+                             or "did not answer in time" in txt or "timeout" in txt
+                             or "connection" in txt or "disconnected" in txt)
+                if not transient or not waits:
+                    raise
+                wait = waits.pop(0)
+                logging.warning(f"sampling dates: {locationName} failed ({e}); "
+                                f"trying again in {wait} s")
+                await asyncio.sleep(wait)
+
+    async def _get_sampling_dates_once(
         self,
         locationName: str,
         date_range: Tuple[datetime, datetime],
@@ -1347,6 +1383,8 @@ class WiseLoculusLapis(Lapis):
                         )
         except APIError:
             raise
+        except asyncio.TimeoutError as e:
+            raise self._handle_connection_error(e, "fetching sampling dates")
         except OSError as e:
             raise self._handle_connection_error(e, "fetching sampling dates")
         except aiohttp.ClientError as e:

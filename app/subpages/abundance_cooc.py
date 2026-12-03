@@ -1993,9 +1993,33 @@ def app():
                   return " · ".join(f"{_SHOWN.get(_stg, _stg)} in "
                                     f"{', '.join(c.split('(')[0].strip() for c in _cs)}"
                                     for _stg, _cs in d.items() if _cs)
+              def _cause(msg):
+                  """The saved error of a failed task, as a few plain words
+                  (2026-12-03). Until then every failure read "the worker may
+                  have restarted or run out of memory", also when the data
+                  server had not answered (Zürich, 2 Dec)."""
+                  m = str(msg or "").lower()
+                  if "did not answer in time" in m or "timeout" in m:
+                      return "the data server did not answer in time"
+                  if "connection error" in m or "cannot connect" in m or "connection refused" in m:
+                      return "the data server could not be reached"
+                  for _code in ("502", "503", "504"):
+                      if f"status {_code}" in m:
+                          return f"the data server answered with an error ({_code})"
+                  if "workerlost" in m or "sigkill" in m or "signal 9" in m:
+                      return "the worker process was killed (out of memory)"
+                  if "memoryerror" in m:
+                      return "the worker ran out of memory"
+                  if "revoked" in m or "terminated" in m:
+                      return "the task was cancelled"
+                  return "error: " + (str(msg or "no message")[:120])
               if any(_err.values()):
-                  st.error("Failed: " + _by_stage(_err)
-                           + " — the worker may have restarted or run out of memory; re-run to retry.")
+                  _why_f = {}
+                  for _stg, _cs in _err.items():
+                      for _c in _cs:
+                          _why_f.setdefault(_cause(_fl_all[_stg][_c]), {}).setdefault(_stg, []).append(_c)
+                  st.error("Failed: " + " · ".join(f"{_by_stage(_d)}: {_w}" for _w, _d in _why_f.items())
+                           + " · re-run to retry.")
               if any(_stp.values()):
                   st.info("Stopped: " + _by_stage(_stp)
                           + ". Results already in are kept; press a button again to restart that part.")
