@@ -79,6 +79,18 @@ ZH_PJ = {  # PJ.2.1, Zürich, Sep-Oct (diag_pairs, 26 Oct): [cov, hit, link_n, l
                    "24999G+25067T": [23237, 0, 0, 0]},
 }
 WELL = {"median": 5000, "share_100": 0.9}
+MK5 = ["m1", "m2", "m3", "m4", "m5"]
+
+
+def _pj_cells(n_present=2):
+    """ZH_PJ with 5 single markers per sample, n_present of them at 30 %. With
+    2 present the marker vote still says absent (2 against 3) and the sample's
+    pairs are backed by its markers (check.pair_needs_markers, 2026-11-10)."""
+    pd = {d: {m: ([1000, 300, 300, 300] if i < n_present else [1000, 0, 0, 0])
+              for i, m in enumerate(MK5)} for d in ZH_PJ}
+    for d, cells in ZH_PJ.items():
+        pd[d].update(cells)
+    return pd
 
 
 def test_two_stretches_on_one_sample_make_it_positive():
@@ -99,13 +111,20 @@ def test_no_pair_counts_gives_none():
 def test_pairs_turn_a_hidden_city_into_seen():
     # the marker vote says not seen (most single markers 0 %); the pairs say seen
     from process.variant_explorer import check_in_data
-    mk = ["m1", "m2", "m3", "m4"]
-    pd = {d: {m: [1000, 0, 0, 0] for m in mk} for d in ZH_PJ}
-    for d, cells in ZH_PJ.items():
-        pd[d].update(cells)
-    r = check_in_data(mk, pd, list(pd), quality={d: WELL for d in pd})
+    pd = _pj_cells()
+    r = check_in_data(MK5, pd, list(pd), quality={d: WELL for d in pd})
     assert r["state_markers"] == "absent" and r["state"] == "present"
     assert r["pairs"]["positive"] == ["2026-10-03"]
+
+
+def test_pairs_without_their_markers_do_not_count():
+    # the marker guard (2026-11-10): the same pairs, none of the 5 markers
+    # present that day -> the sample is set aside, the city stays not seen
+    from process.variant_explorer import check_in_data
+    pd = _pj_cells(n_present=0)
+    r = check_in_data(MK5, pd, list(pd), quality={d: WELL for d in pd})
+    assert r["pairs"]["positive"] == [] and r["state"] == "absent"
+    assert r["pairs"]["uncorroborated"] == ["2026-10-03"]
 
 
 def test_cell_and_grade_use_the_pairs():
@@ -117,17 +136,14 @@ def test_cell_and_grade_use_the_pairs():
         "vt_pairs", Path(__file__).resolve().parents[1] / "components" / "variants_table.py")
     vt = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(vt)
-    mk = ["m1", "m2", "m3", "m4"]
-
     def city(q):
-        pd = {d: {m: [1000, 0, 0, 0] for m in mk} for d in ZH_PJ}
-        for d, cells in ZH_PJ.items():
-            pd[d].update(cells)
-        return check_in_data(mk, pd, list(pd), quality={d: q for d in pd})
+        pd = _pj_cells()
+        return check_in_data(MK5, pd, list(pd), quality={d: q for d in pd})
     zh = city(WELL)
     style, label, *_ = vt._scale(zh, found=True)
     assert label == "1/3"
-    assert "22879A+22899C 77 % of 10,097" in vt._cell_tip("PJ.2.1", "Zürich", zh)
+    tip = vt._cell_tip("PJ.2.1", "Zürich", zh)    # short since 2026-12-01: the pairs are in the details
+    assert "seen on 1 of 3 samples" in tip and "3 Oct: 3 regions · 43–77 %" in tip
     thin = city({"median": 8, "share_100": 0.05})
     g = grade({"ZH": zh, "BS": thin})
     assert g["cities"] == ["ZH"] and g["cities_thin"] == ["BS"]
@@ -159,10 +175,7 @@ def test_every_cell_with_pair_counts_speaks_one_measure():
 
 def test_panel_rows_carry_the_pairs():
     from process.family import panel_verdicts
-    mk = ["m1", "m2", "m3", "m4"]
-    pd = {d: {m: [1000, 0, 0, 0] for m in mk} for d in ZH_PJ}
-    for d, cells in ZH_PJ.items():
-        pd[d].update(cells)
+    mk, pd = MK5, _pj_cells()
     res = {"panel_check": {"PJ.2.1": {"markers": mk, "per_date": pd}},
            "dates": list(pd), "sample_qc": {d: WELL for d in pd}}
     out = panel_verdicts(res, ["PJ.2.1"])["PJ.2.1"]
@@ -239,7 +252,8 @@ def test_light_green_cities_do_not_count_for_the_grade():
               for d in (d1, d2)}
     zh = check_in_data(mk, single, [d1, d2], quality={d1: WELL, d2: WELL})
     assert zh["state"] == "present" and not city_seen(zh)
-    pairs = {d: {**{m: [1000, 0, 0, 0] for m in mk},
+    # 2 of its 3 markers present on the counted sample (the marker guard)
+    pairs = {d: {"m1": [1000, 300, 300, 300], "m2": [1000, 300, 300, 300], "m3": [1000, 0, 0, 0],
                  "100A+200C": [1000, 400, 400, 400], "900G+950T": [1000, 400, 400, 400]}
              for d in (d1,)}
     pairs[d2] = {m: [1000, 0, 0, 0] for m in mk}

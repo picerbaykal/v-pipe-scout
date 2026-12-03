@@ -1,5 +1,6 @@
-"""Phase 3, cross-check: a lineage named in another city gets the ★ marker
-check here, shown with a dashed border (components.variants_table)."""
+"""Phase 3, cross-check: a lineage named in another city gets the check here
+too; its cell is drawn like every other and its hover says why it was checked
+(components.variants_table). Until 2026-10-20 such a cell had a dashed border."""
 import importlib.util
 from pathlib import Path
 
@@ -16,11 +17,16 @@ F = {"per_city": {
     "Basel (BS)": {"days": 0, "check": CHK, "xcheck": True, "found_in": ["Zürich (ZH)"]}}}
 
 
-def test_cross_checked_cell_is_dashed_with_the_vote():
+def test_cross_checked_cell_says_why_it_was_checked():
     cells = vt._finding_cells("PQ.16.1.1", F, ["Basel (BS)"], "Basel (BS)")
-    assert ">1/1<" in cells and "dashed #b91c1c" in cells and "found in Zürich" in cells
+    assert "checked here because found in Zürich" in cells and "dashed" not in cells
+    # a result without pair counts shows the old vote: seen : not seen (couldn't answer)
+    assert ">1:0<span class='cu'>(2)</span><" in cells
 
 
-def test_cross_checked_evidence_says_so():
-    ev = vt._finding_evidence(F, "Basel (BS)")
-    assert "cross-check" in ev and "present 1 of 2 days" in ev
+def test_a_lineage_checked_for_its_clade_gives_no_empty_reason():
+    # 2026-12-01: the lineage of a new Nextstrain clade is checked in every
+    # city, found anywhere or not; "found in" is then empty and left out
+    f = {"per_city": {"Basel (BS)": {"days": 0, "check": CHK, "xcheck": True, "found_in": []}}}
+    cells = vt._finding_cells("RF.5", f, ["Basel (BS)"], "Basel (BS)")
+    assert "checked here" not in cells and ">1:0<" in cells

@@ -35,28 +35,32 @@ def test_clinical_counts_include_the_lineage_below():
     assert lineage_weeks(None, {"X"}, ["2026-09-07"]) is None
 
 
-def test_details_have_weeks_coocs_and_mutations():
+def test_details_are_a_recap_of_weeks_clinical_and_cities():
+    # 2026-12-01: three blocks that each name their number; the two tables that
+    # followed (coocs by amplicon, mutations by city) moved to step 4, Evidence
     vt = _vt()
     clin = {"Europe": {"2026-09-07": {"": 52, "X": 6}}, "World": {"2026-09-07": {"": 350, "X": 58}}}
     html = vt._detail_row("g", "X", _per(), C, C[0], 8, found=True, clin=clin, parent={})
-    # weeks: 7 Sep to 28 Sep, wastewater + 2 clinical rows + 2 cities
     for w in ("7 Sep", "14 Sep", "21 Sep", "28 Sep"):
         assert f"<th>{w}</th>" in html
-    assert "wastewater, all cities" in html and "Europe clinical" in html and "World clinical" in html
-    assert "6/52" in html and "58/350" in html
-    assert "Its coocs seen" in html and "1000A + 1100C" in html
-    assert "X and below / all sequences" in html and "well covered" in html
-    assert ">clinical</th>" in html and html.count("together, clinical") == 1      # the top line only
-    assert "Its mutations, share of counted reads" in html and "9000A" in html
+    assert "Wastewater · samples counted / samples read" in html and "all 2 cities" in html
+    assert "Clinical · share of sequences, X and below" in html
+    assert ">Europe</td>" in html and ">World</td>" in html
+    # a share, as a percentage; the counts are in the hover
+    assert "12 %" in html and "17 %" in html
+    assert "6 of 52 clinical sequences (Europe) are X or below it" in html
+    assert "58 of 350 clinical sequences (World)" in html
+    # a week under 20 sequences gives no share
+    assert "– (0 seq.)" in html
+    assert "Each city · one square per sample" in html and "Genève, 12 Sep: counted" in html
+    assert "Its coocs seen" not in html and "Its mutations, share of counted reads" not in html
     assert "nucMutations=" in html and "/Europe/" in html
-    # samples: coocs on 12 Sep in Genève
-    assert "Genève, 12 Sep: coocs" in html
 
 
 def test_without_clinical_data_the_rows_are_left_out():
     vt = _vt()
     html = vt._detail_row("g", "X", _per(), C, C[0], 8)
-    assert "wastewater, all cities" in html and "Europe clinical" not in html
+    assert "Wastewater · samples counted" in html and "Clinical ·" not in html
 
 
 def test_coocs_table_counts_every_pair_and_marks_common_partners():

@@ -1,7 +1,10 @@
-"""+ Add needs the grade confirmed in the 4 weeks up to each of the last 3
-Sundays, in a row (process.national.weekly, 2026-10-27). bench_scorecard 27
-Oct, 6 cities, Mar-Oct: offered TA.1 and BA.3.2.2 only; one month confirmed
-(TK.1, RV.2.1.1, PY.1.1.1) is not enough."""
+"""The status of a found lineage, on calendar weeks (process.national.weekly,
+2026-12-01): confirmed on the last 4 weeks with samples = seen in 2 or more
+cities and 2 or more weeks, seen in one of the last 2 weeks, and one city
+seen on 2 or more samples; + Add = confirmed and seen in each of the last 3
+weeks. Until then: the grade on the 28 days up to each Sunday, 3 in a row
+(2026-10-27), which offered + Add for a lineage last seen two batches ago
+(SW.2.1, Nov 2026)."""
 import importlib.util
 import sys
 from datetime import date, timedelta
@@ -9,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, "/app_shared")
 
-from process.national import week_ends, weekly      # noqa: E402
+from process.national import row_status, week_ends, weekly      # noqa: E402
 
 MK = ["1000A", "1100C", "5000G", "5100T"]
 PAIRS = ["1000A+1100C", "5000G+5100T"]
@@ -51,12 +54,14 @@ def test_week_ends_need_a_full_window():
 def test_seen_all_along_in_two_cities_is_ready():
     ds = _days(D0, D1)
     w = weekly({"GE": _city(ds), "ZH": _city(ds)}, D0, D1)
-    assert [x["status"] for x in w["weeks"]] == ["confirmed"] * 5
-    assert w["in_a_row"] == 5 and w["ready"] and not w["short"]
+    # 8 calendar weeks, 10 Aug - 4 Oct; the first has no week before it to confirm on
+    assert w["calendar"] and [x["status"] for x in w["weeks"]] == ["watch"] + ["confirmed"] * 7
+    assert w["in_a_row"] == 8 and w["ready"] and not w["short"]
+    assert row_status(w)["kind"] == "add"
 
 
 def test_one_month_is_not_enough():
-    # coocs only from 21 Sep: the last window confirms, the ones before don't
+    # coocs only from 21 Sep: confirmed on the newest week, seen in 2 weeks, 3 needed
     ds = _days(D0, D1)
     w = weekly({"GE": _city(ds, "2026-09-21"), "ZH": _city(ds, "2026-09-21")}, D0, D1)
     assert w["weeks"][-1]["status"] == "confirmed"
@@ -69,18 +74,41 @@ def test_one_city_is_watch_not_ready():
     assert {x["status"] for x in w["weeks"]} == {"watch"} and not w["ready"]
 
 
-def test_a_gap_starts_the_count_again():
+def test_weeks_without_samples_are_left_out():
+    # no samples 24 Aug - 20 Sep: those four weeks are not counted for or
+    # against (until 2026-12-01 such a gap read as "not found")
     ds = [d for d in _days(D0, D1, 1) if not ("2026-08-24" <= d <= "2026-09-20")]
     w = weekly({"GE": _city(ds), "ZH": _city(ds)}, D0, D1)
-    # no samples 24 Aug - 20 Sep: confirmed, watch, none, watch, confirmed
-    assert [x["status"] for x in w["weeks"]] == ["confirmed", "watch", "none", "watch", "confirmed"]
-    assert w["in_a_row"] == 1 and not w["ready"]
+    assert [bool(x.get("left_out")) for x in w["weeks"]] == [False] * 2 + [True] * 4 + [False] * 3
+    assert w["in_a_row"] == 5 and w["ready"]
 
 
-def test_last_month_is_too_short():
-    ds = _days("2026-09-05", D1)
-    w = weekly({"GE": _city(ds), "ZH": _city(ds)}, "2026-09-05", D1)
+def _city_until(dates, until):
+    """as _city, with nothing of the lineage after `until`"""
+    c = _city(dates)
+    for d in dates:
+        if d > until:
+            c["per_date"][d] = {k: [1000, 0, 0, 0] for k in c["per_date"][d]}
+    return c
+
+
+def test_not_seen_in_the_last_two_weeks_is_fading_then_earlier():
+    ds = _days(D0, D1)
+    w = weekly({c: _city_until(ds, "2026-09-13") for c in ("GE", "ZH")}, D0, D1)
+    rs = row_status(w)
+    assert rs["kind"] == "fading" and not w["ready"] and w["in_a_row"] == 0
+    assert w["weeks"][-1]["status"] != "confirmed"
+    w = weekly({c: _city_until(ds, "2026-08-30") for c in ("GE", "ZH")}, D0, D1)
+    assert row_status(w)["kind"] == "earlier" and w["weeks"][-1]["status"] == "none"
+
+
+def test_two_weeks_of_samples_are_too_short_to_judge():
+    ds = _days("2026-09-21", D1)
+    w = weekly({"GE": _city(ds), "ZH": _city(ds)}, "2026-09-21", D1)
     assert w["short"] and not w["ready"]
+    # one month has 4 weeks with samples: enough
+    ds = _days("2026-09-05", D1)
+    assert not weekly({"GE": _city(ds), "ZH": _city(ds)}, "2026-09-05", D1)["short"]
 
 
 def _vt():
@@ -104,11 +132,12 @@ def test_button_only_when_ready():
     late = weekly({c: _city(ds, "2026-09-21") for c in C}, D0, D1)
     f = dict(f, add_ready=False, weekly=late)
     ov = vt._finding_overview("TK.1", f, C, [])[1]
-    assert "data-add" not in ov and "Watch" in ov and f"· confirmed {late['in_a_row']} of 3 weeks" in ov
+    assert "data-add" not in ov and "Watch" in ov
+    assert f"confirmed · {late['in_a_row']} of 3 weeks in a row" in ov
     # dates too short: said once above the table, not on every row
-    short = weekly({c: _city(_days("2026-09-05", D1)) for c in C}, "2026-09-05", D1)
+    short = weekly({c: _city(_days("2026-09-21", D1)) for c in C}, "2026-09-21", D1)
     note = vt._add_note({"TK.1": dict(f, weekly=short), "TA.1": dict(f, weekly=short)})
-    assert note.count("+ Add needs 3 weeks in a row") == 1 and "choose 42 days or more" in note
+    assert note.count("the status needs 4 weeks with samples: these dates have 2") == 1
     assert vt._add_note({"TA.1": dict(f, weekly=ready)}) == ""
 
 

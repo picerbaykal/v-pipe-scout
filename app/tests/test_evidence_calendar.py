@@ -18,32 +18,22 @@ DAY = {"2026-08-01": 10_000, "2026-08-05": 10_000, "2026-08-09": 10_000}
 
 def test_phrase_present_latest_and_gone():
     tl = [["2026-08-01", "absent"], ["2026-08-05", "present"], ["2026-08-09", "present"]]
-    assert vt._cal_phrase(tl) == "present 2 of 3 days · in the latest sample"
+    assert vt._cal_phrase(tl) == "present 2 of 3 samples · in the latest sample"
     tl = [["2026-08-01", "present"], ["2026-08-05", "absent"], ["2026-08-09", "uncovered"]]
-    assert vt._cal_phrase(tl) == "present 1 of 2 days · last 1 Aug"
-    assert vt._cal_phrase([["2026-08-01", "uncovered"]]).startswith("not covered")
-    assert vt._cal_phrase([["2026-08-01", "absent"]]) == "absent all 1 day"
+    # a sample with too few reads is still a sample (it was left out of the count)
+    assert vt._cal_phrase(tl) == "present 1 of 3 samples · last 1 Aug"
+    assert vt._cal_phrase([["2026-08-01", "uncovered"]]) == "too few reads in all 1 sample"
+    assert vt._cal_phrase([["2026-08-01", "absent"]]) == "absent all 1 sample"
 
 
-def test_strip_shows_the_last_covered_samples_only():
+def test_strip_shows_the_newest_samples_one_square_each():
     tl = [[f"2026-08-{i:02d}", m] for i, m in enumerate(
         ["present"] * 6 + ["uncovered", "absent", "uncovered", "absent", "absent", "present",
                            "absent"], start=1)]
-    cal = vt._day_cal(tl, vt.GREEN)
-    assert cal.count("<i style='background:#d1d5db;'") == 4      # 4 absent of the last 5
-    assert "uncovered" not in cal and "too few" not in cal
-
-
-def test_recent_vote():
-    from process.variant_explorer import check_in_data
-    old = {"1A": [500, 400, 400, 400]}
-    gone = {"1A": [500, 0, 0, 0]}
-    pdd = {f"2026-07-{i:02d}": old for i in range(1, 11)}
-    pdd.update({f"2026-08-{i:02d}": gone for i in range(1, 6)})
-    whole = check_in_data(["1A"], pdd, list(pdd))
-    now = check_in_data(["1A"], pdd, list(pdd), recent=5)
-    assert whole["state"] == "present" and now["state"] == "absent"
-    assert now["recent_dates"] == [f"2026-08-{i:02d}" for i in range(1, 6)]
+    cal = vt._day_cal(tl, vt.GREEN)                  # 13 samples, the newest 12 are drawn
+    assert cal.count("<i style='" + vt.D_PALE) == 4                    # absent: pale
+    assert cal.count("<i style='background:" + vt.GREEN) == 6          # present
+    assert cal.count("dotted") == 2 and "too few reads" in cal         # a dotted square, not left out
 
 
 def test_found_cell_uses_the_check():
@@ -52,9 +42,8 @@ def test_found_cell_uses_the_check():
     f = {"per_city": {"Zürich (ZH)": {"days": 4, "stars": ["1A"], "regions": [(1, 300)],
                                       "check": chk}}}
     cells = vt._finding_cells("PY.1.1.1", f, ["Zürich (ZH)"], "Zürich (ZH)")
-    assert ">3/3<" in cells
-    ev = vt._finding_evidence(f, "Zürich (ZH)")
-    assert "present 1 of 1 day" in ev and "class='cal'" in ev
+    # a result without pair counts: the vote, seen : not seen
+    assert ">3:0<" in cells and "deep scan: evidence on 4 samples" in cells
 
 
 def test_older_results_still_show_days():

@@ -231,20 +231,17 @@ def test_reads_together_and_city_line():
 
 
 def test_the_page_says_panel_not_your_list():
-    for text in (vt.SHORT_LEGEND, vt.legend_full_html()):
-        assert "your list" not in text
+    assert "your list" not in vt._short_legend()
 
 
-def test_legends_describe_the_new_cells():
-    for text in (vt.SHORT_LEGEND, vt.legend_full_html()):
-        assert "light = weak" not in text
-        assert "couldn't answer" in text
-
-
-def test_how_to_read_describes_the_page_not_the_vote():
-    # 2026-10-28: reading the page only; the rules are in RULES.md
-    t = vt.legend_full_html()
-    for word in ("cooc", "genome region", "backbone", "weeks squares", "Fading", "Covered",
-                 "can't be checked with coocs", "its children not in the panel", "RULES.md"):
+def test_the_legend_is_three_short_rows():
+    # 2026-12-01: Cells, Rows, Tags, in the page's current words; the long
+    # "How to read this page" is no longer shown
+    t = vt._short_legend("26B")
+    for word in (">Cells<", ">Rows<", ">Tags<", "samples counted / samples read",
+                 "counted = its pairs on 2 or more amplicons", "seen, none counted",
+                 "in panel, confirmed", "in panel, not confirmed", ">Add<", ">Watch<",
+                 "officially tracked", "Nextstrain clade that starts here", "named after 26B"):
         assert word in t, word
-    assert "★ check" not in t and "present : absent" not in t
+    assert "light = weak" not in t and "couldn't answer" not in t and "★" not in t
+    assert "not in the tree this app was set up with" in vt._short_legend()

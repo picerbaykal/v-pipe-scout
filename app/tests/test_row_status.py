@@ -76,7 +76,8 @@ def test_panel_row_says_not_confirmed_since():
     assert "not confirmed since 12 Jul" in ov
     ov = vt._panel_overview({c: d for c in C}, C, _wk("FFFF....FFFFFC"))[0]
     assert "· not confirmed" not in ov and "· confirmed" in ov
-    assert "seen in 2 of 2 (GE, ZH)" in ov       # 2026-10-28: names up to 3 cities
+    # the cities are on a second line since 2026-11-10 (up to 3 are named)
+    assert "seen in 2 of 2" in ov and ">GE, ZH · confirmed<" in ov
 
 
 def test_watch_says_how_many_weeks_in_a_row():

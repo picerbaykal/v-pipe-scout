@@ -81,7 +81,14 @@ def test_details_say_where_and_when_for_panel_and_found_rows():
     C = ["Genève (GE)", "Zürich (ZH)"]
     per = {c: _city(D, POS[c[-3:-1]], gone=("9000A",)) for c in C}
     html = vt._detail_row("g", "X", per, C, C[0], 8)
-    assert "its 4 samples with coocs, oldest first: 12 Sep GE · 19 Sep GE · 20 Sep ZH · 27 Sep ZH" in html
+    # the recap (2026-12-01): per week, samples counted / samples read, all
+    # cities; then each city with its own count. Until then a sentence listed
+    # the counted samples by date.
+    assert "Wastewater · samples counted / samples read" in html
+    assert ">1/14</td>" in html and "<b>4/48</b>" in html          # a week, and the total
+    assert html.count("<b style='color:#111827'>2/24</b>") == 2    # Genève and Zürich
     assert ("its mutations on its 4 samples with coocs, all cities together: 5 measured, "
             "1 absent: 9000A") in html
-    assert vt._detail_row("g", "X", per, C, C[0], 8, found=True).count("its 4 samples") == 2
+    assert "data-assess='X'" in html and "Evidence for X" in html
+    # a found row's details are the same recap
+    assert vt._detail_row("g", "X", per, C, C[0], 8, found=True).count("its 4 samples") == 1

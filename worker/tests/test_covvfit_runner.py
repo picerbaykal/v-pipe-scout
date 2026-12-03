@@ -101,6 +101,8 @@ def test_second_run_uses_the_cache():
     for _ in range(2):
         try:
             run_covvfit_lapis(*args, deconvolve=counting, cache=cache)
-        except RuntimeError:
-            pass                      # covvfit itself may be missing here; the cache is what's tested
+        except (RuntimeError, FileNotFoundError):
+            pass                      # covvfit itself may be missing here (FileNotFoundError: the
+                                      # command is not installed, as on the CI runner); the cache
+                                      # is what's tested
     assert calls == ["Lugano (TI)"] and len(cache) == 1

@@ -178,5 +178,7 @@ def test_together_hover_names_the_cooccurring_mutations():
     tip = vt._together_tip("TA.1", {"marker": "23157G", "link": 0.99, "link_n": 4012})
     assert tip.startswith("99 % of 4,012 reads carrying 23157G")
     assert "23148C (in 2 lineages)" in tip and "23401T (new in TA.1, in 1 lineage)" in tip
-    assert "1 common one (in 602 lineages: 23005A)" in tip
+    # 23005A is on amplicon 74, not on 23157G's amplicon 75: a read cannot carry both
+    # (2026-11-10: the amplicon decides, until then 300 bases, which counted it)
+    assert "on the same amplicon as 23157G" in tip and "23005A" not in tip
     assert "judged on its share alone" in vt._together_tip("TA.1", {"marker": "21249A"})

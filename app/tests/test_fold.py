@@ -51,8 +51,10 @@ def test_coocs_in_a_city_is_new():
 
 def test_one_sample_with_most_mutations_missing_folds():
     vt = _vt()
-    # coocs on 1 sample only; 3 of its 4 mutations at 0 % pooled
-    f = _f(**{C[1]: _check(D, pos=D[2:], zero=("1100C", "5000G", "5100T")), C[0]: _check(D)})
+    # coocs on 1 sample only; 2 of its 4 mutations at 0 % pooled (half or more
+    # folds). With 3 at 0 % the marker guard (2026-11-10) sets the sample aside
+    # before this rule is reached.
+    f = _f(**{C[1]: _check(D, pos=D[2:], zero=("5000G", "5100T")), C[0]: _check(D)})
     kind, why = vt._finding_status("X", f, C)
     assert kind == "folded" and why.startswith("coocs on 1 sample in ZH")
 

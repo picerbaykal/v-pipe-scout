@@ -97,4 +97,5 @@ def test_view_draws_a_tree_row_with_open_details():
     for in_panel in (False, True):
         h = investigate_view("X.1", j, cities, cities[0], in_panel=in_panel, dates=(D0, D1))
         assert "class='vt'" in h and "X.1" in h
-        assert "class='dt g-det-inv'" in h          # details open
+        # the recap stays closed behind "recap ▸" since 2026-12-01 (it was drawn open)
+        assert "class='dt g-det-inv hid'" in h and "data-grp='det-inv'" in h and ">recap " in h

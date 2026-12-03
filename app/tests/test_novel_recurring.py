@@ -1,7 +1,14 @@
 """Unassigned 'recurring' needs well-covered evidence days in >= 2 weeks (2026-10-27)."""
-import os, sys
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from components.variants_table import _novel_weight
+import importlib.util
+from pathlib import Path
+
+# loaded by path: "components" also names the tests' own folder (tests/components),
+# so "from components.variants_table import ..." finds the wrong package under pytest
+_spec = importlib.util.spec_from_file_location(
+    "vt_novel_recurring", Path(__file__).resolve().parents[1] / "components" / "variants_table.py")
+_vt = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_vt)
+_novel_weight = _vt._novel_weight
 
 M = ["C100T", "G200A"]
 

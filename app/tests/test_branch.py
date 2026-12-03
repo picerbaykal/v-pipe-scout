@@ -78,7 +78,8 @@ def test_branch_row_under_its_carrier():
 def test_no_branch_row_when_mixed_or_all_in_the_signature():
     vt = _vt()
     mixed = _build(vt, {"25528T"}, {"ST.1": 50, "PJ.2.1": 40})
-    assert "No name yet" not in mixed and "clinical: mixed" in mixed and "◇" not in mixed
+    rows = mixed.split("<tbody>")[1]              # the legend above the table names ◇ too
+    assert "No name yet" not in rows and "clinical: mixed" in rows and "◇" not in rows
     own = _build(vt, {"25409A", "25455T", "25528T"}, {"ST.1": 90})
     assert "No name yet" not in own
     off = _build(vt, {"25528T"}, None)                             # LAPIS not reached
