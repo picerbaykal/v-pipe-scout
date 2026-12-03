@@ -22,3 +22,4 @@ app/body_*.json
 app/post_body*.json
 # Worker data (from upstream)
 worker/data/
+MD5SUMS
