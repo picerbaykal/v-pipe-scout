@@ -78,12 +78,6 @@ def near_changes(cooc_by_city: Dict[str, dict], panel: List[str],
     return out
 
 
-def recurring_gains(changes: List[dict], min_days: int) -> int:
-    """How many '+' changes count on >= min_days days in some city (the tag)."""
-    return sum(1 for c in changes
-               if c["sign"] == "+" and max(c["per_city"].values(), default=0) >= min_days)
-
-
 def where_in_tree(variant: str, sign: str, mut: str, sigs: Dict[str, Set[str]],
                   children: Dict[str, List[str]], limit: int = 3) -> Optional[dict]:
     """The sublineages of `variant` where `mut` was gained ('+': carries it,

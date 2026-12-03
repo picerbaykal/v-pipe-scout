@@ -8,7 +8,7 @@ answers "what do I need to look at?" first.
 
 Pure: no Streamlit, no LAPIS, nothing recomputed.
 """
-from typing import Callable, Dict, List, Optional
+from typing import Dict
 
 # found rows that carry no evidence of their own: listed in the tree only
 _NAME_ONLY = ("named", "family")

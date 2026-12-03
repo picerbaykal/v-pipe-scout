@@ -20,11 +20,9 @@ def panel_verdicts(cooc_res: dict, variants: list, own: dict = None) -> dict:
     state: present / absent / mixed (the marker vote of
     process.cooc.check_verdicts), no_marker (nothing specific to test),
     no_data (no check data, or no marker measurable)."""
-    from process.cooc import check_verdicts
     from process.variant_explorer import check_in_data
     pc = (cooc_res or {}).get("panel_check", {}) or {}
     _dates = [str(d)[:10] for d in ((cooc_res or {}).get("dates") or [])]
-    sym = {"present": "✓", "absent": "✗", "unmeasured": "?"}
     out = {}
     for v in variants:
         ci = pc.get(v)

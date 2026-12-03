@@ -20,7 +20,7 @@ Both read the SAME /sample/aggregated endpoint the co-occurrence pipeline uses.
 import asyncio
 from datetime import datetime
 from collections import defaultdict
-from typing import List, Dict, Set, Optional, Tuple
+from typing import List, Dict, Tuple
 import re as _re
 
 import pandas as pd

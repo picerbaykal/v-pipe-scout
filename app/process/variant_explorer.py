@@ -13,7 +13,7 @@ list: works for any lineage the user picks, also an old one — its markers are
 read and the answer is "absent" when the data covers them and they're not there.
 """
 
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional
 
 _SUB = "ACGT"
 

@@ -16,7 +16,7 @@ import json
 import time
 from celery import Celery
 import redis
-from api.pango_loader import PangoLoader, get_pango_summary_path
+from api.pango_loader import PangoLoader
 import logging
 logger = logging.getLogger(__name__)
 
@@ -31,7 +31,6 @@ from process.family import (family_rows as _family_by_jaccard,
                             panel_verdicts as _panel_verdicts, plus_add as _plus_add)
 
 from datetime import datetime
-import pandas as pd
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -659,16 +658,6 @@ def _render_covvfit(r: dict, color_map: dict = None, checked: list = None) -> No
                                key="acooc_cvf_pred", width="stretch")
 
 
-def _deconv_mean(location_result: dict, location: str, variant: str):
-    """Mean deconvolution proportion of a variant in one city, or None."""
-    d = location_result
-    if isinstance(d, dict) and location in d and isinstance(d[location], dict):
-        d = d[location]
-    ts = ((d or {}).get(variant) or {}).get("timeseriesSummary", []) or []
-    vals = [e.get("proportion", 0) or 0 for e in ts]
-    return (sum(vals) / len(vals)) if vals else None
-
-
 def _keep_assess_state():
     """The Assess tab's choices survive a page run that stops early (2026-11-20).
 
@@ -788,8 +777,6 @@ def app():
     # a run = the completeness tasks of ▶ Run (2026-10-08: deconvolution and
     # the deep scan have their own buttons)
     has_run = bool(st.session_state.get("acooc_cooc_tasks"))
-    has_completeness = bool(st.session_state.get("acooc_cooc_results"))
-    has_scanner = bool(st.session_state.get("acooc_scanner_results"))
 
     with col_controls:
         curated_variants = cached_get_variant_names()
@@ -1189,7 +1176,6 @@ def app():
             st.session_state["acooc_exp_sub"] = False
 
         from components.multi_location_results import (
-            render_single_location_result,
             render_location_progress,
         )
 
@@ -2174,7 +2160,6 @@ def app():
               # City radio removed — the deconv plots for all cities are shown
               # together in a small-multiples grid below.
 
-              _selected = st.session_state.get("acooc_selected_city", _city_options[0] if _city_options else "")
               st.markdown("<hr style='margin:6px 0 10px;opacity:.15;'>", unsafe_allow_html=True)
 
               def _city_tab_content(location, task_id, show_deconv=True,
@@ -2292,7 +2277,6 @@ def app():
               # ── Panel completeness (at top of scanner — shows what each city's
               #    signal is made of, before the findings that fill the gaps) ─────
               _cr_all = st.session_state.get("acooc_cooc_results", {})
-              _sr_all = st.session_state.get("acooc_scanner_results", {})
               # phase 1 is enough for the graph and the tree (panel variants and
               # their +1 changes); the deep scan adds findings when it ends
               _ready_locs = [l for l in location_names if _cr_all.get(l) is not None]
@@ -3017,7 +3001,6 @@ def app():
                   scanning=_scan_outstanding,
                   checks_of=_assess_checks,
               )
-
 
 
 if __name__ == "__main__":

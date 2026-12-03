@@ -26,7 +26,6 @@ Called by the worker Celery task (run_cooc_scanner_lapis) — pure computation.
 
 import logging
 import math
-import re
 from typing import Dict, List, Optional, Set, Tuple
 
 import pandas as pd
@@ -172,10 +171,6 @@ def _mut_pos(m: str) -> int:
     p = int(m[:i]) if i else -1
     _POS_CACHE[m] = p
     return p
-
-
-def _sig_explains(present: Set[str], sig: Set[str]) -> bool:
-    return bool(present) and present.issubset(sig)
 
 
 class _Tree:
@@ -1230,7 +1225,6 @@ def _finalize_clade(s: dict, tree: "_Tree", all_sigs: Dict[str, Set[str]],
         members = candidates
 
     member_sigs = {m: all_sigs.get(m, set()) for m in members}
-    shared = set.intersection(*member_sigs.values()) if member_sigs else set()
 
     def _pos(m):
         return _mut_pos(m)
@@ -1495,7 +1489,6 @@ def _finalize_clade(s: dict, tree: "_Tree", all_sigs: Dict[str, Set[str]],
     strong_regions = [b for b in blocks if b.get("reads", 0) >= 5000]
     top_reads = max((b.get("reads", 0) for b in blocks), default=0)
     n_strong = len(strong_regions)
-    tightest = min((b.get("member_count", 999) for b in blocks), default=999)
 
     if top_reads >= 50000 and n_strong >= 1:
         confidence = "strong"
@@ -1594,25 +1587,6 @@ def _dedupe_member_blocks(all_clades: List[dict], tree: "_Tree",
                                   if frozenset(x.get("discriminating", [])) != key]
     # member_resolved / has_block are recomputed downstream from the surviving
     # member_blocks, so nothing else needs updating here.
-
-
-def _count_novel(patterns, panel_sigs, all_sigs, tree, min_read_count,
-                 candidates_fn=None) -> int:
-    n = 0
-    all_sig_list = list(all_sigs.values()) if candidates_fn is None else None
-    for _, row in patterns.iterrows():
-        count = int(row["count"])
-        if count < min_read_count:
-            continue
-        fp = beyond_panel(row["confirmed_present"], panel_sigs)
-        if len(fp) < MIN_FINGERPRINT:
-            continue
-        if candidates_fn is not None:
-            if not candidates_fn(fp):
-                n += 1
-        elif not any(fp.issubset(s) for s in all_sig_list):
-            n += 1
-    return n
 
 
 def _summary(clade, unresolved, novel) -> str:

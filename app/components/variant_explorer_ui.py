@@ -1,17 +1,18 @@
 """components/variant_explorer_ui.py
 
-'Investigate a variant': pick any lineage, see whether co-occurrence can tell
-it apart (★ markers, the same rule as the ★ check of panel variants) and how it relates to
-others, then "Check in data": the worker reads it in the run's cities and window, and
-the page shows it as a row of the tree, with the tree's rules (2026-10-27;
-until then one present / absent / mixed line per city, the marker vote). The heatmaps live in their
-own section, "Signal over time" (components/signal_over_time_ui.py).
+Pieces of step 4 (Evidence, components/assess_ui.py): the small labels (_pill),
+how a lineage's markers were chosen (_funnel), and the check of one lineage in
+the run's cities and dates (_check_section: the worker reads it, the page shows
+it as a row of the tree, with the tree's rules).
+
+Until 2026-11-20 this file drew its own tab, "Investigate a variant"; the tab
+became part of step 4 and its render function was removed on 2026-12-03.
 """
 from __future__ import annotations
 
 import streamlit as st
 
-from process.variant_explorer import investigate_variant, marker_funnel
+from process.variant_explorer import marker_funnel
 
 
 def _pill(bg, fg, txt, border=None):
@@ -199,91 +200,3 @@ def _check_section(variant, panel, cities, start_date, end_date, celery_app, key
         st.session_state.pop(k, None)
         st.rerun()
 
-
-def render_variant_explorer(pango_loader, panel=None, options=None,
-                            key_prefix="acooc_explorer",
-                            cities=None, start_date=None, end_date=None,
-                            celery_app=None, quality=None, clinical=None,
-                            pango_parent=None):
-    """Render 'Investigate a variant'.
-
-    Args:
-        pango_loader: provides get_raw_data() / get_signature().
-        panel: the run's panel (★ markers are computed as if the variant were added).
-        options: selectable lineage names (defaults to all known).
-        cities, start_date, end_date, celery_app: enable "Check in data" for
-            these cities and window.
-        quality: {city: sample_qc} of the run, clinical / pango_parent: the
-            details' clinical rows — so the answer is the tree's (2026-10-27).
-    """
-    st.markdown("#### 🔎 Investigate a variant")
-    st.caption("Quick look-up of any lineage, in the panel or not: can reads tell it "
-               "apart (★ markers), how it relates to others — and, after a run, is it "
-               "in your cities' data.")
-
-    # what Check in data will use, said first (2026-10-27)
-    if not cities or not start_date or not end_date:
-        st.warning("To check a lineage in the data, first select **cities** and **dates** "
-                   "on the left (after ▶ Run: wait for the panel check to finish). The look-up "
-                   "below works without them.")
-    else:
-        _n = len(cities)
-        st.caption(f"Check in data uses the selection on the left: {_n} "
-                   f"{'city' if _n == 1 else 'cities'} · {str(start_date)[:10]} – "
-                   f"{str(end_date)[:10]} (and 7 weeks back for the weeks squares)")
-
-    if options is None:
-        options = sorted(pango_loader.get_raw_data().keys())
-
-    # index=None + placeholder: the box starts empty, so you can type at once
-    # (an "" option shown as text had to be deleted first)
-    variant = st.selectbox(
-        "Variant", options=options, index=None, placeholder="Search a lineage…",
-        key=f"{key_prefix}_pick", label_visibility="collapsed",
-    )
-    if not variant:
-        return
-
-    r = investigate_variant(variant, pango_loader, panel=panel)
-    if not r.get("found"):
-        st.info(r.get("reason", "Not found."))
-        return
-
-    badge = (_pill("#e6f4ef", "#0f6e56", f"★ {len(r['markers'])} markers") if r["detectable"]
-             else _pill("#f3f4f6", "#6b7280", "no ★ marker"))
-    recomb = (" " + _pill("#f3e8f1", "#8a4e82", "recombinant")) if r["is_recombinant"] else ""
-    panel_b = (" " + _pill("#e6f0f9", "#185fa5", "in panel")) if r["in_panel"] else ""
-    st.markdown(f"<div style='font-size:15px;font-weight:600;margin-top:4px;'>{r['name']} "
-                f"{badge}{recomb}{panel_b}</div>", unsafe_allow_html=True)
-
-    lines = [f"<b>Markers:</b> {r['reason']}"]
-    if r["parent"]:
-        # the whole path up the Pango tree (2026-10-28): aliases hide it
-        # (SV.2 › PQ.16.1.1 › … › NB.1.8.1 needed one look-up per level)
-        raw = pango_loader.get_raw_data()
-        chain, cur = [], r["parent"]
-        while cur and cur not in chain and len(chain) < 40:
-            chain.append(cur)
-            cur = (raw.get(cur) or {}).get("parent") or ""
-        lines.append("<span style='color:#6b7280;'>Belongs to:</span> <b>" + chain[0] + "</b>"
-                     + "".join(f" <span style='color:#9ca3af'>›</span> {x}" for x in chain[1:]))
-    if r["oscillates_with"]:
-        lines.append(
-            "<span style='color:#6b7280;'>Near-identical to (can't be told apart):</span> "
-            f"<span style='background:#fdf4e6;color:#ba7517;padding:0 6px;border-radius:8px;'>"
-            f"{', '.join(r['oscillates_with'][:6])}</span>")
-    if r["children"]:
-        lines.append("<span style='color:#6b7280;'>Descendants:</span> "
-                     + ", ".join(r["children"][:6]))
-    st.markdown("<div style='border:0.5px solid #e5e7eb;border-radius:8px;padding:8px 12px;"
-                "font-size:12.5px;line-height:1.9;margin-top:4px;'>" + "<br>".join(lines)
-                + "</div>", unsafe_allow_html=True)
-    try:
-        _funnel(variant, pango_loader, panel)
-    except Exception as e:                          # never break the look-up
-        st.caption(f"(marker steps unavailable: {e})")
-
-    if r["detectable"]:
-        _check_section(variant, panel, cities, start_date, end_date, celery_app, key_prefix,
-                       pango_loader=pango_loader, quality=quality, clinical=clinical,
-                       pango_parent=pango_parent)
