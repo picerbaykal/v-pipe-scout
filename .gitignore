@@ -20,3 +20,5 @@ worker/data/known_variants/*.yaml
 # Local LAPIS test request bodies
 app/body_*.json
 app/post_body*.json
+# Worker data (from upstream)
+worker/data/
