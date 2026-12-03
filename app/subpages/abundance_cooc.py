@@ -362,25 +362,54 @@ def _run_scope(selected_locations, all_selected_variants, start_date, end_date) 
             "ran_dates": ran_dates, "plus": plus, "minus": minus}
 
 
-def _run_estimate(n_dates: int, n_locs: int) -> dict:
-    """Seconds a run takes (2026-11-02), measured with 6 cities, 9 sampling
-    dates, the worker at 6 processes: panel check 5-8 s per city; deep scan
-    29-76 s per city (reading at LAPIS 24-64 s, naming 1-18 s, the checks at
-    once 4-10 s), then the cross-check ~15 s. Cities run run.parallel_cities
-    at a time (the worker's CELERY_CONCURRENCY); a round ends with its
-    slowest city, so the slowest city's time is used. Longer dates scale with
-    the sampling dates (one query per batch and date)."""
+@st.cache_data(ttl=300, show_spinner=False)
+def _worker_processes():
+    """How many tasks the worker runs at once, asked of the worker itself
+    (2026-12-03): the sum of its pools' max-concurrency, or None when no
+    worker answers within half a second. Until then the estimate read
+    run.parallel_cities (default 6) while the worker ran 3, so a 6-city run
+    was announced as one round and took two."""
     try:
-        par = max(1, int(get_cooc_setting("run.parallel_cities", default=6)))
-    except Exception:
-        par = 6
+        stats = celery_app.control.inspect(timeout=0.5).stats() or {}
+        n = sum(int((s.get("pool") or {}).get("max-concurrency") or 0) for s in stats.values())
+        return n or None
+    except Exception as e:
+        logger.warning(f"worker processes: {e}")
+        return None
+
+
+def _run_estimate(n_dates: int, n_locs: int) -> dict:
+    """Seconds a run takes. Cities run as many at a time as the worker has
+    processes (_worker_processes; run.parallel_cities when the worker doesn't
+    answer); a round ends with its slowest city, so the slowest city's time is
+    used. The time grows with the sampling dates (one query per batch and
+    date).
+
+    Measured 2026-12-03 (worker/bench_times.py: the page's own tasks, 6
+    cities, the worker at 3 processes, ranges ending 16 Nov):
+      dates   panel check   deep scan   cross-check
+        5         9 s          73 s         8 s      (2 weeks)
+        8        15 s         204 s         9 s      (4 weeks)
+       12        22 s         271 s        12 s      (6 weeks)
+       17        30 s         306 s        13 s      (8 weeks)
+       24        39 s         539 s        15 s      (12 weeks)
+    The panel check fits 1.5 + 0.7 s per date and round as it was. The deep
+    scan takes about 10.5 s per date and round with 3 cities reading at once
+    (it was set to 6 s from one session on 2026-11-02, with 6 at once, and
+    read 1.3 to 1.7 times too low). Not measured beyond 12 weeks."""
+    par = _worker_processes()
+    if not par:
+        try:
+            par = max(1, int(get_cooc_setting("run.parallel_cities", default=3)))
+        except Exception:
+            par = 3
     rounds = -(-max(1, n_locs) // par)
     panel = rounds * (1.5 + 0.7 * n_dates)
-    # LAPIS answers more slowly the more cities read at once: 7.5 s per date
-    # for the slowest of 6 together, ~5 s for one alone (Genève: 64 s with 6,
-    # 50 s with 3)
+    # LAPIS answers more slowly the more cities read at once. 10.5 s per date
+    # for the slowest of 3 together (measured, above); the slope with the
+    # number at once is kept from 2026-11-02 and not measured again
     at_once = min(max(1, n_locs), par)
-    scan = rounds * (8 + (4.5 + 3.0 * at_once / 6) * n_dates) + 15
+    scan = rounds * (8 + (7.5 + 6.0 * at_once / 6) * n_dates) + 15
     return {"panel": panel, "scan": scan, "parallel": par, "rounds": rounds}
 
 
@@ -708,6 +737,30 @@ def app():
     _STOPPED = "stopped"
     _ALL = "all cities"
 
+    def _cancel_unfinished(stages=None):
+        """Cancel the tasks of these stages (all when None) that were started
+        and are not collected, failed or stopped (2026-12-03). ▶ Run, a panel
+        re-run and Re-run deep scan dropped such tasks from the page's lists
+        and left them running in the worker, where they kept sending requests
+        next to the new run's (2 Dec: two runs close together, and one
+        request to the data server timed out). Returns how many."""
+        _fl = st.session_state.get("acooc_failed") or {}
+        _ids = []
+        for _stg, _tk, _rk in _RUN_STAGES:
+            if stages and _stg not in stages:
+                continue
+            _t = st.session_state.get(_tk) or {}
+            _r = st.session_state.get(_rk) or {}
+            _ids += [tid for l, tid in _t.items()
+                     if tid and l not in _r and l not in _fl.get(_stg, {})]
+        if _ids:
+            try:
+                celery_app.control.revoke(_ids, terminate=True)
+                logger.info(f"cancelled {len(_ids)} unfinished task(s) of the previous run")
+            except Exception as _e:
+                logger.warning(f"cancel unfinished: {_e}")
+        return len(_ids)
+
     # ── Header ───────────────────────────────────────────────────────────────
     st.title("Abundance & Co-occurrence")
     st.subheader(
@@ -936,13 +989,16 @@ def app():
                      + (f", {_est['parallel']} at a time" if _est["rounds"] > 1 else ""))
             _line = (f"⏱ Panel check {_dur(_est['panel'])} · then the deep scan "
                      f"{_dur(_est['scan'])} ({_what})")
-            if _est["scan"] <= 300:
+            # the levels follow the measurements of 2026-12-03 (_run_estimate):
+            # 6 weeks ~5 min, 12 weeks ~10 min, nothing measured beyond
+            _long = _days > 84
+            if _est["scan"] <= 300 and not _long:
                 st.caption(_line)
-            elif _est["scan"] <= 600:
+            elif _est["scan"] <= 600 and not _long:
                 st.info(_line + ". Runs in the background; you can keep working.")
             else:
-                st.warning(_line + ". A large query: fewer cities or a shorter date range "
-                           "gives results sooner.")
+                st.warning(_line + (". Not tested beyond 12 weeks" if _long else "")
+                           + ". A shorter date range or fewer cities gives results sooner.")
 
         _step_label(5, "Run analysis", done=has_run, active=not has_run and can_run)
         # 2026-10-09: results belong to one run. Only locations added (same
@@ -1032,6 +1088,7 @@ def app():
                 # the new locations' deep scans start when their panel check
                 # is in; the cross-check (every scan x every location) starts over
                 _ss["acooc_want_scan"] = True
+                _cancel_unfinished({"cross-check"})
                 _ss["acooc_xcheck_tasks"] = {}
                 _ss["acooc_xcheck_results"] = {}
                 _ss.pop("acooc_xcheck_found_in", None)
@@ -1055,6 +1112,7 @@ def app():
             _locs = list(dict.fromkeys(st.session_state.pop("acooc_trigger_panel")))
             _ss = st.session_state
             _rd0, _rd1 = _ss.get("acooc_ran_dates")
+            _cancel_unfinished({"completeness"})
             _ss["acooc_cooc_tasks"] = {
                 loc: celery_app.send_task(
                     "tasks.run_cooc_completeness_lapis",
@@ -1080,6 +1138,8 @@ def app():
         if st.session_state.get("acooc_trigger_run"):
             st.session_state["acooc_trigger_run"] = False
             st.session_state.pop("acooc_notice", None)
+            # a new run: whatever the previous one still has running is cancelled
+            _cancel_unfinished()
             # ▶ Run = completeness only (2026-10-08). Deconvolution, the deep
             # scan (+ cross-check) and CovvFit start from their buttons, with
             # the cities, panel and dates saved here (acooc_ran_*).
@@ -1487,8 +1547,10 @@ def app():
                                    if _scan_req and not _resume else
                                    "Looks for variants outside your panel in every city; "
                                    "the cross-check follows.")):
+                    _cancel_unfinished({"cross-check"})
                     if _scan_old:
                         # made with an older panel: every city scans again
+                        _cancel_unfinished({"scanner"})
                         st.session_state["acooc_scanner_tasks"] = {}
                         st.session_state["acooc_scanner_results"] = {}
                         st.session_state["acooc_scanner_panels"] = {}
