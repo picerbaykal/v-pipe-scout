@@ -53,7 +53,7 @@ def test_details_are_a_recap_of_weeks_clinical_and_cities():
     # a week under 20 sequences gives no share
     assert "– (0 seq.)" in html
     assert "Each city · one square per sample" in html and "Genève, 12 Sep: counted" in html
-    assert "Its coocs seen" not in html and "Its mutations, share of counted reads" not in html
+    assert "Its co-occurrences seen" not in html and "Its mutations, share of counted reads" not in html
     assert "nucMutations=" in html and "/Europe/" in html
 
 
@@ -86,7 +86,7 @@ def test_pairs_closer_than_a_read_are_one_region():
                                                     ["8350C+8393A", 0.99, 900, True]]}}}
     html = vt._cooc_table({C[0]: d}, [C[0]])
     assert "22,792–23,039 · 5 mutations (3 pairs)" in html and "8,350–8,393 · 2 mutations" in html
-    assert "genome region" in html and "stretch" not in html
+    assert "amplicon" in html and "stretch" not in html
 
 
 def test_couldnt_answer_says_why():

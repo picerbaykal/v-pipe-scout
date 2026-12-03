@@ -49,12 +49,12 @@ def test_no_pairs_is_never_seen():
     assert not (g or {}).get("cities") and not (g or {}).get("confirmed")
     vt = _vt()
     assert vt._scale(_np(W1))[1] == "·"
-    assert "can't be checked with coocs" in vt._cell_tip("A", "Basel", _np(W1))
+    assert "can't be checked: no co-occurrence can be read" in vt._cell_tip("A", "Basel", _np(W1))
     C = ["Genève (GE)", "Zürich (ZH)"]
     f = {"per_city": {c: {"days": 3, "check": _np(W1 + W2)} for c in C}}
-    assert vt._finding_status("A", f, C) == ("folded", "can't be checked with coocs: no pairs")
+    assert vt._finding_status("A", f, C) == ("folded", "can't be checked: no co-occurrence can be read")
     ov = vt._panel_overview({c: _np(W1 + W2) for c in C}, C)[0]
-    assert "can't be checked with coocs" in ov
+    assert "can't be checked" in ov
 
 
 def test_two_cities_one_week_is_early():

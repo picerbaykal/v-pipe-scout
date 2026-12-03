@@ -43,7 +43,7 @@ def test_found_cell_uses_the_check():
                                       "check": chk}}}
     cells = vt._finding_cells("PY.1.1.1", f, ["Zürich (ZH)"], "Zürich (ZH)")
     # a result without pair counts: the vote, seen : not seen
-    assert ">3:0<" in cells and "deep scan: evidence on 4 samples" in cells
+    assert ">3:0<" in cells and "lineage search: evidence on 4 samples" in cells
 
 
 def test_older_results_still_show_days():
@@ -77,4 +77,4 @@ def test_clue_real_mutation_plus_misread():
     assert c["n_lineages"] == 1
     assert abs(c["together"] - 0.01) < 1e-6
     ev = vt._novel_evidence(["11851T", "11929A"], {"timeline": [], "clue": c})
-    assert "RF.6" in ev and "likely a real mutation + misread" in ev
+    assert "RF.6" in ev and "likely" not in ev      # the shares, no conclusion (2026-12-03)

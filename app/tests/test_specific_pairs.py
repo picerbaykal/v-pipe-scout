@@ -143,7 +143,7 @@ def test_cell_and_grade_use_the_pairs():
     style, label, *_ = vt._scale(zh, found=True)
     assert label == "1/3"
     tip = vt._cell_tip("PJ.2.1", "Zürich", zh)    # short since 2026-12-01: the pairs are in the details
-    assert "seen on 1 of 3 samples" in tip and "3 Oct: 3 regions · 43–77 %" in tip
+    assert "counted on 1 of 3 samples" in tip and "3 Oct: 3 amplicons · 43–77 %" in tip
     thin = city({"median": 8, "share_100": 0.05})
     g = grade({"ZH": zh, "BS": thin})
     assert g["cities"] == ["ZH"] and g["cities_thin"] == ["BS"]

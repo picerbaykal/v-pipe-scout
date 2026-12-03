@@ -129,7 +129,7 @@ def sample_matrix(markers, raw, chk, inserts, sites=(), under=None, cfg=None,
         rows_u.append({"label": m, "amplicon": x["amplicon"],
                        "note": f"under {x['primer']}" + (f" · via amplicon {nb[0]}" if nb else ""),
                        "cells": [cell(m, urec[m].get(d)) for d in days]})
-    rows_m = [{"label": f"{m} ★", "amplicon": amp_of(m),
+    rows_m = [{"label": m, "amplicon": amp_of(m),
                "cells": [cell(m, (per.get(d) or {}).get(m)) for d in days]}
               for m in sorted(mk, key=_pos) if any(m in (per.get(d) or {}) for d in days)]
     pos = {str(d)[:10] for d in pev.get("positive") or []}
@@ -137,12 +137,21 @@ def sample_matrix(markers, raw, chk, inserts, sites=(), under=None, cfg=None,
     two = {str(d)[:10] for d in pev.get("seen_two") or []}
     one = {str(d)[:10] for d in pev.get("seen") or []}
     meas = {str(d)[:10] for d in pev.get("measured") or []}
+    def mk_count(d):
+        """'1 of 3 markers' for a sample the marker guard left out (2026-12-03;
+        "markers absent" until then, without a number). Counted with this
+        matrix's own cell rule; when that gives 2 or more, the check's rule
+        differed on this sample and no number is given."""
+        cs = [cell(m, (per.get(d) or {}).get(m)) for m in mk]
+        n, k = sum(1 for x in cs if x), sum(1 for x in cs if x and x["seen"])
+        return f"{k} of {n} markers" if n and k < 2 else "fewer than 2 markers"
+
     result = []
     for d in days:
         result.append(("counted", "✔ counted") if d in pos else
-                      ("no", "2 regions, markers absent") if d in unc else
-                      ("no", "2 regions, backbone pairs only") if d in two else
-                      ("no", "1 region, 2 needed") if d in one else
+                      ("no", "2 amplicons, " + mk_count(d)) if d in unc else
+                      ("no", "2 amplicons, each pair with a common mutation") if d in two else
+                      ("no", "1 amplicon, 2 needed") if d in one else
                       ("none", "nothing seen") if d in meas else ("none", "too few reads"))
     return {"days": days, "counted": len(pos & set(days)), "seen": len(one & set(days)),
             "seen_two": len(two & set(days)), "pairs": pairs, "under": rows_u,

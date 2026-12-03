@@ -502,7 +502,7 @@ def run_cooc_deep_scan_lapis(self, location: str, start_date: str, end_date: str
                 try:
                     hot |= {p for p, a in _f.result().items() if len(a) >= 2}
                 except Exception as e:
-                    logger.warning(f"[deep scan] hotspots from {ref} failed: {e}")
+                    logger.warning(f"[lineage search] hotspots from {ref} failed: {e}")
         _lap("positions")
         _p(2, f"Reading reads (+{len(extra)} positions from the data)...")
         res = run_cooc_panel_completeness(location=location, start_date=d0, end_date=d1,
@@ -537,7 +537,7 @@ def run_cooc_deep_scan_lapis(self, location: str, start_date: str, end_date: str
             result["deep_composition"] = compute_completeness_composition(
                 res, result, panel_union=_pu)
         except Exception as e:
-            logger.warning(f"[deep scan] composition failed in {location}: {e}")
+            logger.warning(f"[lineage search] composition failed in {location}: {e}")
         # the lineages it found get the panel's own check (★ markers present /
         # measurable per day), so their table cells mean the same as the panel's
         nodes_all = list(dict.fromkeys(
@@ -546,7 +546,7 @@ def run_cooc_deep_scan_lapis(self, location: str, start_date: str, end_date: str
         _nmax = int(get_cooc_setting("lists.findings_check_max", default=40))
         nodes = nodes_all[:_nmax]
         if len(nodes_all) > _nmax:
-            logger.warning(f"[deep scan] {location}: checking {_nmax} of {len(nodes_all)} "
+            logger.warning(f"[lineage search] {location}: checking {_nmax} of {len(nodes_all)} "
                            "found lineages (lists.findings_check_max)")
         # the three last reads are independent: at the same time (2026-11-02;
         # one after another they took 20-27 s per city)
@@ -579,20 +579,20 @@ def run_cooc_deep_scan_lapis(self, location: str, start_date: str, end_date: str
                 result[key] = fut.result()
                 continue
             except Exception as e:
-                logger.warning(f"[deep scan] {key} failed in {location}: {e} — retrying once")
+                logger.warning(f"[lineage search] {key} failed in {location}: {e} — retrying once")
                 err = e
             try:
                 result[key] = _retry_job(key, location, dc, d0, d1, nodes, variants, _p)
-                logger.info(f"[deep scan] {key} succeeded on the retry in {location}")
+                logger.info(f"[lineage search] {key} succeeded on the retry in {location}")
             except Exception as e2:
-                logger.warning(f"[deep scan] {key} failed again in {location}: {e2}")
+                logger.warning(f"[lineage search] {key} failed again in {location}: {e2}")
                 result.setdefault("failed", {})[key] = f"{type(err).__name__}: {err}"[:200]
         if jobs:
             _lap(f"checks at once ({len(nodes)} found)")
-        logger.info(f"[deep scan] {location}: {time.time() - _t0:.1f} s · "
+        logger.info(f"[lineage search] {location}: {time.time() - _t0:.1f} s · "
                     + " · ".join(f"{k} {v:.1f}" for k, v in _tm.items())
                     + f" · {len(extra)} data positions")
-        _p(5, "Deep scan complete.")
+        _p(5, "Lineage search complete.")
         return result
     except Exception as e:
         _p(0, f"Error: {str(e)}")
@@ -627,7 +627,7 @@ def run_covvfit_lapis(self, locations: list, start_date: str, end_date: str,
         r = _run(locations, datetime.fromisoformat(start_date),
                  datetime.fromisoformat(end_date), variants, horizon=horizon,
                  colors=colors, progress=_p, cache=redis_client)
-        _p(3, "CovvFit complete.")
+        _p(3, "Covvfit complete.")
         return r
     except Exception as e:
         _p(0, f"Error: {str(e)}")
@@ -736,7 +736,7 @@ def run_cooc_scanner_lapis(self, location: str, start_date: str, end_date: str,
 
         redis_client.set(progress_key, json.dumps({
             "current": 2, "total": 3,
-            "status": "Loading all pango lineage signatures..."
+            "status": "Loading all Pango lineage signatures..."
         }), ex=3600)
 
         from cooc import get_all_lineage_signatures, get_panel_parent_map

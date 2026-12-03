@@ -106,7 +106,7 @@ def test_a_lineage_that_cannot_be_checked_still_shows_its_share():
 
     no_pairs = {c: d(3, 0, 0, pairs_checked=True, pairs={}) for c in cities}
     html, _t, _d2, _i, _k2 = vt._panel_overview(no_pairs, cities, None, tr, st)
-    assert "can't be checked with coocs" in html and "ZH 9.2 %" in html
+    assert "can't be checked" in html and "ZH 9.2 %" in html
 
     absent = {c: d(4, 4, 0, pairs={"measured": 3, "positive": 0}) for c in cities}
     html, _t, _d3, _i2, _k3 = vt._panel_overview(absent, cities, None, tr, st)

@@ -176,7 +176,7 @@ def _signal(name, blocks, ev, client, cities, start_date, end_date, default_city
     city = st.selectbox("City", cities, index=idx, key=f"{key_prefix}_city")
     b_all = blocks(city)
     if not b_all:
-        st.caption(f"{name} has no ★ marker: nothing specific to show.")
+        st.caption(f"{name} has no marker: nothing specific to show.")
         return
     try:                                            # one amplicon per region
         from process.amplicons import get_inserts
@@ -186,20 +186,20 @@ def _signal(name, blocks, ev, client, cities, start_date, end_date, default_city
     # the regions the assessment rests on; the rest behind a switch
     b, held = split_blocks(b_all, pairs, name)
     n_drop = max(0, len(b_all) - len(b) - len(held))
-    st.caption("Shown: the regions the assessment uses, those with a ★ mutation of its own or "
+    st.caption("Shown: the regions the check uses, those with a marker of its own or "
                "with one of its specific pairs (two mutations only its family has together)."
                + ("" if pairs else " Its specific pairs are not known yet: they are once it "
-                  "has been checked (part 1), so only ★ regions are listed."))
+                  "has been checked (part 2), so only regions with a marker are listed."))
     if held:
         if st.toggle(f"Also show {len(held)} other region{'s' if len(held) != 1 else ''} "
-                     "(shared mutations only, not used in the assessment)", value=not b,
+                     "(shared mutations only, not used in the check)", value=not b,
                      key=f"{key_prefix}_shared"):
             b = b + held
     if n_drop > 0:
         st.caption(f"{n_drop} repeated region{'s' if n_drop != 1 else ''} left out "
                    "(the same mutations, seen through another sublineage).")
     if not b:
-        st.caption(f"{name} has no region the assessment uses here.")
+        st.caption(f"{name} has no region the check uses here.")
         return
     from components.scanner_heatmap import render_clade_heatmap
     dr = (date.fromisoformat(str(start_date)[:10]), date.fromisoformat(str(end_date)[:10]))
@@ -360,7 +360,7 @@ def matrix_html(mx, reported=(), markers=False) -> str:
         else:
             red = r["amplicon"] in reported
             # a marker-only row names its marker; its primer is the row under it
-            note = (", ".join(f"{m} ★" for m in r["markers"]) + ", no pair"
+            note = ("marker " + ", ".join(r["markers"]) + ", no pair"
                     if r.get("marker_only") else " · ".join(r["primer"]))
             h.append(f"<div style='{lab}' title='{note}'><span style='color:"
                      f"{'#b91c1c' if red else '#111827'}'>{'⚠ ' if red else ''}amplicon "
@@ -398,8 +398,8 @@ def city_sentence(city, mx) -> str:
     """'Lugano · 8 samples · its pairs in 7 · on 2 regions in 2 · counted 0':
     the cell's own words, as the title of the city's matrix. Pure."""
     n = len(mx.get("days") or [])
-    return (f"{city.split('(')[0].strip()} · {n} sample{'s' if n != 1 else ''} · its pairs in "
-            f"{mx.get('seen', 0)} · on 2 regions in {mx.get('seen_two', 0)} · counted "
+    return (f"{city.split('(')[0].strip()} · {n} sample{'s' if n != 1 else ''} · its co-occurrences in "
+            f"{mx.get('seen', 0)} · on 2 amplicons in {mx.get('seen_two', 0)} · counted "
             f"{mx.get('counted', 0)}")
 
 
@@ -519,14 +519,13 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
     scan's, {} while it runs. checks_of(lineage) -> its check results as the
     tree has them, one {markers, pairs, per_date} per city, or None."""
     st.markdown("#### Evidence for one lineage")
-    st.caption("One lineage, everything the page knows about it: is it in your cities' data, "
-               "how its signal looks week by week, and what the Pango tree says. Works for a "
-               "candidate from step 3, a panel lineage, or any lineage you type; no run needed "
-               "for parts 3 and 4.")
+    st.caption("One lineage: what is looked for, its status, the evidence per sample, and what "
+               "to do with it. For a found lineage from step 3, a panel lineage, or any lineage "
+               "you type.")
     cities = list(cities or [])
     panel = list(panel or [])
     if scanning:
-        st.caption("⏳ The deep scan is still running: the lineages it finds are listed first "
+        st.caption("⏳ The lineage search is still running: the lineages it finds are listed first "
                    "when it is done.")
         scanner_results = {}
     blocks_by, days_by, found, novel = _scan_index(scanner_results)
@@ -541,8 +540,8 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
                         placeholder="Pick or type a lineage…", key=k_pick,
                         label_visibility="collapsed")
     if found:
-        st.caption(f"Found by the deep scan: {', '.join(found[:8])}"
-                   + (" …" if len(found) > 8 else "") + " — listed first.")
+        st.caption(f"Found by the lineage search: {', '.join(found[:8])}"
+                   + (" …" if len(found) > 8 else "") + " · listed first.")
     if cities and start_date and end_date:
         st.caption(f"Uses {len(cities)} {'city' if len(cities) == 1 else 'cities'} · "
                    f"{str(start_date)[:10]} – {str(end_date)[:10]}")
@@ -555,8 +554,8 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
         muts = novel[lab]
         blocks = [{"member": "novel pattern", "discriminating": muts, "reads": 0,
                    "mut_star": {m: True for m in muts}}]
-        st.markdown(f"**{lab}** · an unassigned pattern: no lineage carries it, so there is "
-                    "nothing to check or look up, only its signal.")
+        st.markdown(f"**{lab}** · an unassigned pattern: no lineage carries it. Only "
+                    "its reads are shown.")
         _signal(lab, lambda _c: blocks, lambda _c: None, client, cities, start_date, end_date,
                 default_city, key_prefix)
         return
@@ -565,8 +564,8 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
     if not r.get("found"):
         st.info(r.get("reason", "Not found."))
         return
-    badge = (_pill("#e6f4ef", "#0f6e56", f"★ {len(r['markers'])} markers") if r["detectable"]
-             else _pill("#f3f4f6", "#6b7280", "no ★ marker"))
+    badge = (_pill("#e6f4ef", "#0f6e56", f"{len(r['markers'])} markers") if r["detectable"]
+             else _pill("#f3f4f6", "#6b7280", "no marker"))
     recomb = (" " + _pill("#f3e8f1", "#8a4e82", "recombinant")) if r["is_recombinant"] else ""
     panel_b = (" " + _pill("#e6f0f9", "#185fa5", "in panel")) if r["in_panel"] else ""
     st.markdown(f"<div style='font-size:16px;font-weight:600;margin-top:4px;'>{r['name']} "
@@ -642,11 +641,10 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
     except Exception as e:                          # never break the view
         st.caption(f"(marker steps unavailable: {e})")
 
-    _head(2, "Is it there?", "The verdict")
+    _head(2, "Is it there?", "Its status")
     if not r["detectable"]:
-        st.caption(f"{pick} has no ★ marker: every mutation it has is shared with another panel "
-                   "lineage or common outside its family, so reads cannot tell it apart. It "
-                   "cannot be checked.")
+        st.caption(f"{pick} has no marker: each of its mutations is shared with another panel "
+                   "lineage or common outside its family. It cannot be checked.")
         return
     if not (cities and start_date and end_date and celery_app):
         st.warning("To check it in the data, select **cities** and **dates** on the left "
@@ -671,11 +669,11 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
             if pic:
                 st.markdown(pic, unsafe_allow_html=True)
 
-    _head(3, "The evidence", "What is the verdict based on?")
+    _head(3, "The evidence", "What is the status based on?")
     if by_city:
         from process.assess_evidence import sample_matrix
-        st.caption("One city at a time: a column per sample, a row per amplicon that holds its "
-                   "pairs. A sample counts when its pairs are on 2 or more regions.")
+        st.caption("One city at a time: a column per sample, a row per amplicon with its "
+                   "co-occurrences. A sample is counted when they are on 2 or more amplicons.")
         st.markdown(MATRIX_LEGEND, unsafe_allow_html=True)
         for city in sorted(by_city, key=lambda c: c.lower()):
             try:
@@ -693,10 +691,10 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
             with st.expander(city_sentence(city, mx) + (" · ⚠ primer" if reported else ""),
                              expanded=len(by_city) == 1):
                 pic = matrix_html(mx, reported)
-                st.markdown(pic or "<span style='color:#6b7280;font-size:13px'>No pair of its "
-                            "own mutations is read here.</span>", unsafe_allow_html=True)
+                st.markdown(pic or "<span style='color:#6b7280;font-size:13px'>No co-occurrence "
+                            "of its own mutations is read here.</span>", unsafe_allow_html=True)
                 # the key starts with hmc_ so the page keeps it when it restarts mid-run
-                if mx["markers"] and st.toggle("Its ★ markers, per sample",
+                if mx["markers"] and st.toggle("Its markers, per sample",
                                                key=f"hmc_assess_mk_{pick}_{city}"):
                     st.markdown(matrix_html(mx, markers=True), unsafe_allow_html=True)
     else:
@@ -715,12 +713,12 @@ def render_assess(pango_loader, client=None, panel=None, cities=None, start_date
     if r["in_panel"]:
         st.caption(f"{pick} is in your panel.")
     elif not wk:
-        st.caption("No verdict yet: check it in part 2.")
+        st.caption("No status yet: check it in part 2.")
     elif not wk.get("ready"):
         conf = (wk.get("weeks") or [{}])[-1].get("status") == "confirmed"
         st.caption(f"{pick}: {'confirmed' if conf else 'not confirmed'} · seen "
-                   f"{wk.get('in_a_row', 0)} of {wk.get('need', 3)} weeks in a row. Adding is "
-                   "offered when it is confirmed and seen 3 weeks in a row.")
+                   f"{wk.get('in_a_row', 0)} of {wk.get('need', 3)} weeks in a row. + Add is "
+                   "offered when it is confirmed and seen in each of the last 3 weeks.")
     else:
         if st.button(f"Add {pick} to the panel", key=f"{key_prefix}_add"):
             st.session_state[f"acooc_add_variant_pending_{pick}"] = pick

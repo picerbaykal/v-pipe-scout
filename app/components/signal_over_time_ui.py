@@ -65,7 +65,7 @@ def render_signal_over_time(pango_loader, client, cities, start_date, end_date,
     if scanning:
         # usable during the deep scan (2026-10-28; it waited until then): the
         # regions come from the ★ markers until the scan's own arrive
-        st.caption("⏳ The deep scan is still running: lineages use their ★ marker "
+        st.caption("⏳ The lineage search is still running: lineages use their ★ marker "
                    "regions for now; the lineages it finds, their regions and ● evidence "
                    "marks come when it is done.")
         scanner_results = {}
@@ -88,7 +88,7 @@ def render_signal_over_time(pango_loader, client, cities, start_date, end_date,
         city = st.selectbox("City", cities, index=idx, key=f"{key_prefix}_city",
                             label_visibility="collapsed")
     if found:
-        st.caption(f"Found by the deep scan: {', '.join(found[:8])}"
+        st.caption(f"Found by the lineage search: {', '.join(found[:8])}"
                    + (" …" if len(found) > 8 else "") + " — listed first.")
     if not pick:
         return

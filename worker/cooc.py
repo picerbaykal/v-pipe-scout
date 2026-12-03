@@ -120,7 +120,7 @@ def _load_all_lineage_signatures() -> dict:
                     result[lineage] = sig
             except Exception:
                 continue
-        logger.info(f"Loaded signatures for {len(result)} pango lineages")
+        logger.info(f"Loaded signatures for {len(result)} Pango lineages")
         return result
     except Exception as e:
         logger.warning(f"Could not load pango signatures: {e}")

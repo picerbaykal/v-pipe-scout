@@ -56,7 +56,7 @@ def test_one_sample_with_most_mutations_missing_folds():
     # before this rule is reached.
     f = _f(**{C[1]: _check(D, pos=D[2:], zero=("5000G", "5100T")), C[0]: _check(D)})
     kind, why = vt._finding_status("X", f, C)
-    assert kind == "folded" and why.startswith("coocs on 1 sample in ZH")
+    assert kind == "folded" and why.startswith("co-occurrences on 1 sample in ZH")
 
 
 def test_no_coocs_folds_with_the_cell_words():

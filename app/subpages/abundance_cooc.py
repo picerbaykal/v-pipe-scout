@@ -235,17 +235,20 @@ def cached_fetch_locations() -> list:
 
 
 def _step_label(n: int, label: str, done: bool = False, active: bool = False) -> None:
-    """Render a numbered step header in the left column."""
+    """A header in the left column: a circle (✓ when done, ▶ when it is the
+    next thing to do) and the label. Without its number since 2026-12-03: the
+    left column is "Step 1 · Set up" as a whole and the tabs are steps 2 to 4,
+    so the page counts its steps once (n is kept for the callers)."""
     if done:
         icon = "✓"
         color = "#3B6D11"
         bg = "#EAF3DE"
     elif active:
-        icon = str(n)
+        icon = "▶"
         color = "#fff"
         bg = "#E24B4A"
     else:
-        icon = str(n)
+        icon = ""
         color = "var(--text-muted)"
         bg = "var(--surface-1)"
     st.markdown(
@@ -437,15 +440,15 @@ def _panel_diff(used, now) -> str:
 # graph (removed: see process/panel_summary.py), and a "How to read this page"
 # button (removed: each step now ends with what to do next).
 _SECTION_GROUPS = [("Step 2 · Abundance", ["Deconvolution"]),
-                   ("Step 3 · Candidates", ["Lineages"]),
+                   ("Step 3 · Lineages", ["Lineages"]),
                    # one lineage at a time (components/assess_ui.py, 2026-11-20;
                    # until then two tabs, "Signal over time" and "Investigate a
                    # variant"): works without the deep scan, uses it when it's there
                    # named Evidence on the page (2026-12-01; "Assess · One lineage"
                    # until then); the key stays "Assess" for the session state
-                   ("Step 4 · One lineage", ["Assess"])]
-_SECTION_LABEL = {"Deconvolution": "LolliPop and CovvFit", "Lineages": "Deep scan and tree",
-                  "Assess": "Evidence"}
+                   ("Step 4 · Evidence", ["Assess"])]
+_SECTION_LABEL = {"Deconvolution": "LolliPop and Covvfit", "Lineages": "Lineage search and tree",
+                  "Assess": "One lineage"}
 
 
 def _render_section_tabs(marks: dict) -> str:
@@ -591,7 +594,7 @@ def _render_covvfit(r: dict, color_map: dict = None, checked: list = None) -> No
     if oth:
         with st.expander("Against \"other\" (the share your panel doesn't explain)",
                          expanded=False):
-            st.caption("covvfit's \"other\" is 1 minus your panel variants: LolliPop's "
+            st.caption("Covvfit's \"other\" is 1 minus your panel variants: LolliPop's "
                        "undetermined. When the panel explains almost everything, it is "
                        "near 0 and these advantages can't be estimated (very wide ranges).")
             st.dataframe(_pd.DataFrame([{
@@ -606,7 +609,7 @@ def _render_covvfit(r: dict, color_map: dict = None, checked: list = None) -> No
             pdf["date"] = _pd.to_datetime(pdf["date"])
         except Exception as e:
             pdf = None
-            st.caption(f"Could not read covvfit's predictions: {e}")
+            st.caption(f"Could not read Covvfit's predictions: {e}")
         if pdf is not None and len(pdf):
             used = [v for v in color_map if v in set(pdf["variant"])]
             st.markdown(
@@ -634,12 +637,12 @@ def _render_covvfit(r: dict, color_map: dict = None, checked: list = None) -> No
     c1, c2, c3, c4 = st.columns(4)
     with c1:
         if r.get("figure_png"):
-            st.download_button("⬇ covvfit figure (PNG)", _b64.b64decode(r["figure_png"]),
+            st.download_button("⬇ Covvfit figure (PNG)", _b64.b64decode(r["figure_png"]),
                                file_name="covvfit_figure.png", mime="image/png",
                                key="acooc_cvf_png", width="stretch")
     with c2:
         if r.get("figure_pdf"):
-            st.download_button("⬇ covvfit figure (PDF)", _b64.b64decode(r["figure_pdf"]),
+            st.download_button("⬇ Covvfit figure (PDF)", _b64.b64decode(r["figure_pdf"]),
                                file_name="covvfit_figure.pdf", mime="application/pdf",
                                key="acooc_cvf_pdf", width="stretch")
     with c3:
@@ -764,14 +767,13 @@ def app():
     # ── Header ───────────────────────────────────────────────────────────────
     st.title("Abundance & Co-occurrence")
     st.subheader(
-        "Estimate the proportion of variants circulating in wastewater over time, "
-        "using live LAPIS mutation data and LolliPop deconvolution with bootstrap "
-        "confidence intervals."
+        "Variant shares in wastewater over time per city (LolliPop), and a check "
+        "of which lineages the reads show."
     )
     st.caption(
-        "Build a custom variant panel and run on-demand deconvolution across one or "
-        "more cities. The panel check and the deep scan guide you "
-        "to a complete panel iteratively — follow the numbered steps."
+        "Choose a panel, cities and dates on the left, then ▶ Run. Step 2: shares of "
+        "the panel's variants. Step 3: lineages outside the panel. Step 4: the "
+        "evidence for one lineage."
     )
     st.markdown("---")
 
@@ -792,7 +794,10 @@ def app():
     with col_controls:
         curated_variants = cached_get_variant_names()
 
-        # ── Step 1: Variant panel ─────────────────────────────────────────────
+        # the same small grey line as above the tabs (_render_section_tabs)
+        st.markdown("<div style='font-size:11px;color:#898781;margin-bottom:6px;'>"
+                    "Step 1 · Set up</div>", unsafe_allow_html=True)
+        # ── Variant panel ─────────────────────────────────────────────────────
         _step_label(1, "Variant panel", done=has_variants)
 
         pango_loader = cached_get_pango_loader()
@@ -826,11 +831,11 @@ def app():
             "Variant panel",
             options=_panel_options,
             default=None,
-            help="Add any pango lineage. Use “Add officially tracked (OT)” to load the "
-                 "officially tracked variants; the tree marks them “OT”. Deep scan "
-                 "findings you add appear here too.",
+            help="Add any Pango lineage. Use “Add officially tracked (OT)” to load the "
+                 "officially tracked variants; the tree marks them “OT”. Lineages you "
+                 "add from the lineage search appear here too.",
             key="acooc_panel",
-            placeholder="Search any pango lineage (e.g. KP.2.3, XFG)…",
+            placeholder="Search any Pango lineage (e.g. KP.2.3, XFG)…",
         )
 
         # scanner-added variants are written into acooc_panel directly (above),
@@ -845,8 +850,7 @@ def app():
 
         # ── Step 2: Variant tree ──────────────────────────────────────────────
         _step_label(2, "Variant tree", done=has_variants)
-        st.caption("Your panel (structural). Per-city results are coloured on the "
-                   "tree in step 3 (Candidates).")
+        st.caption("Your panel in the Pango tree. Results per city: step 3.")
         # structural tree only — always black, updates live with the selection
         # (no verdicts here, so it never flickers and needs no run).
         render_panel_tree(
@@ -913,7 +917,7 @@ def app():
             if st.button("Last 3 months", key="acooc_preset_3m", use_container_width=True):
                 _acooc_set_range(90)
         with _pcolall:
-            if st.button("All", key="acooc_preset_all", use_container_width=True):
+            if st.button("All dates", key="acooc_preset_all", use_container_width=True):
                 _acooc_set_range(None)
         # seed once, then let the widgets read from session_state (the preset
         # buttons set it). No value= arg → no "default value but also set via
@@ -987,15 +991,15 @@ def app():
             _est = _run_estimate(_n_dates, _n_locs)
             _what = (f"{_n_dates} sampling dates × {_n_locs} {'city' if _n_locs == 1 else 'cities'}"
                      + (f", {_est['parallel']} at a time" if _est["rounds"] > 1 else ""))
-            _line = (f"⏱ Panel check {_dur(_est['panel'])} · then the deep scan "
-                     f"{_dur(_est['scan'])} ({_what})")
+            _line = (f"⏱ Panel check {_dur(_est['panel'])} · lineage search "
+                     f"{_dur(_est['scan'])}, started with its own button ({_what})")
             # the levels follow the measurements of 2026-12-03 (_run_estimate):
             # 6 weeks ~5 min, 12 weeks ~10 min, nothing measured beyond
             _long = _days > 84
             if _est["scan"] <= 300 and not _long:
                 st.caption(_line)
             elif _est["scan"] <= 600 and not _long:
-                st.info(_line + ". Runs in the background; you can keep working.")
+                st.info(_line + ". The page stays usable while it runs.")
             else:
                 st.warning(_line + (". Not tested beyond 12 weeks" if _long else "")
                            + ". A shorter date range or fewer cities gives results sooner.")
@@ -1016,8 +1020,8 @@ def app():
             # the deep scan (slow on long dates) stays, with its own button
             _run_label = "▶ Re-run with the new panel"
             _run_note = ("panel " + _panel_diff(_scope["ran_panel"], all_selected_variants)
-                         + " · panel check, then the deconvolution · the deep scan stays "
-                         "(Re-run deep scan to update it)")
+                         + " · panel check, then the deconvolution · the lineage search stays "
+                         "(Re-run lineage search to update it)")
         elif _scope["mode"] == "new":
             _run_label, _run_note = "▶ Start a new run", "asks before clearing the current results"
         else:
@@ -1031,7 +1035,7 @@ def app():
             disabled=not can_run,
             key="acooc_run_button",
             use_container_width=True,
-            help="Runs the panel check. Deconvolution and the deep scan have their "
+            help="Runs the panel check. Deconvolution and the lineage search have their "
                  "own buttons above the results."
                  if not _busy else "Wait for the current analysis to finish, or stop it.",
         ):
@@ -1048,7 +1052,7 @@ def app():
                     _clears.append("deconvolution (" + ", ".join(
                         _short(l) for l in _ss["location_results"]) + ")")
                 if _ss.get("acooc_scanner_results"):
-                    _clears.append("deep scan and cross-check (" + ", ".join(
+                    _clears.append("lineage search and cross-check (" + ", ".join(
                         _short(l) for l in _ss["acooc_scanner_results"]) + ")")
                 if _ss.get("acooc_covvfit_results"):
                     _clears.append("CovvFit")
@@ -1131,7 +1135,7 @@ def app():
                                    + ("; the deconvolution follows when it is in" if
                                       _ss.get("acooc_chain_deconv") else
                                       "; the deconvolution is kept")
-                                   + "; the deep scan is kept (Re-run deep scan to update it).")
+                                   + "; the lineage search is kept (Re-run lineage search to update it).")
             logger.info(f"Panel check re-run: {_panel_diff(_old, all_selected_variants)}")
 
         # task submission
@@ -1196,7 +1200,7 @@ def app():
             # look-up works without a run (★ markers and relatives come from
             # the pango tree; "Check in data" needs a run's cities); the
             # other tabs say what fills them.
-            _sec0 = _render_section_tabs({"label:Deconvolution": "LolliPop ○ · CovvFit ○",
+            _sec0 = _render_section_tabs({"label:Deconvolution": "LolliPop ○ · Covvfit ○",
                                           "Lineages": " ○"})
             st.markdown("<hr style='margin:2px 0 10px;opacity:.12;'>", unsafe_allow_html=True)
             if _sec0 == "Assess":
@@ -1216,8 +1220,8 @@ def app():
                 st.info({
                     "Deconvolution": "Press ▶ Run (on the left). You then get, in this order: "
                                      "your panel checked in the data, the variant shares "
-                                     "over time (LolliPop), and CovvFit's growth advantages.",
-                    "Lineages": "Available after ▶ Run: the deep scan for what is outside "
+                                     "over time (LolliPop), and Covvfit's growth advantages.",
+                    "Lineages": "Available after ▶ Run: the lineage search for what is outside "
                                 "your panel, and the tree of every lineage per city.",
                 }[_sec0])
         else:
@@ -1241,7 +1245,7 @@ def app():
                          if (r or {}).get("pango_tree")}
                 _other = [t for i, t in _used.items() if i and i != _now_tree["id"]]
                 if _other:
-                    _tags.append("run used another pango tree ("
+                    _tags.append("run used another Pango tree ("
                                  + (_fmt_day(_other[0].get("tree_updated")) or "older")
                                  + "): re-run to use the current one")
             except Exception:
@@ -1421,7 +1425,7 @@ def app():
                 elif not _ready:
                     _why = "Waits for the deconvolution"
                 elif _changed_cvf:
-                    _why = "Settings changed since the last CovvFit: re-run to apply"
+                    _why = "Settings changed since the last Covvfit: re-run to apply"
                 elif not _cv_locs:
                     _why = "Choose cities in the settings below"
                 elif _done:
@@ -1429,7 +1433,7 @@ def app():
                             f" city/cities")
                 else:
                     _why = f"{len(_cv_locs)} {'city' if len(_cv_locs) == 1 else 'cities'}, {_past} days back"
-                if st.button("Re-run CovvFit" if _done else "Run CovvFit",
+                if st.button("Re-run Covvfit" if _done else "Run Covvfit",
                              key="acooc_btn_covvfit", use_container_width=True,
                              type=("primary" if _changed_cvf and not _scope["pending"]
                                    and not _outstanding else "secondary"),
@@ -1437,7 +1441,7 @@ def app():
                                        or _scope["pending"]),
                              help=("Running…" if _open else
                                    "Available once the deconvolution is done." if not _ready else
-                                   "Choose at least one city in CovvFit settings."
+                                   "Choose at least one city in Covvfit settings."
                                    if not _cv_locs else
                                    f"Growth advantage of each panel variant, shared by "
                                    f"{len(_cv_locs)} {'city' if len(_cv_locs) == 1 else 'cities'}; "
@@ -1453,13 +1457,13 @@ def app():
                     st.session_state["acooc_covvfit_results"] = {}
                     _failed.pop("covvfit", None)
                     st.session_state.setdefault("acooc_phase_t0", {}).pop("covvfit", None)
-                    logger.info(f"CovvFit submitted for {len(_cv_locs)} location(s)")
+                    logger.info(f"Covvfit submitted for {len(_cv_locs)} location(s)")
                     st.rerun()
                 st.caption(_why)
-                with st.expander("CovvFit settings", expanded=False, icon=_SETTINGS_ICON):
+                with st.expander("Covvfit settings", expanded=False, icon=_SETTINGS_ICON):
                     _kept("multiselect", "Cities", "acooc_covvfit_locs", list(_all_locs),
                                    options=_all_locs,
-                                   help="covvfit fits one growth advantage per variant, "
+                                   help="Covvfit fits one growth advantage per variant, "
                                         "shared by these cities: more cities, "
                                         "narrower ranges. Each takes its own "
                                         "deconvolution over the period below.")
@@ -1477,7 +1481,7 @@ def app():
                                    "short for a stable fit with several variants.")
                     _kept("slider", "Days to predict after the last date",
                               "acooc_covvfit_horizon", 60, min_value=7, max_value=120, step=1,
-                              help="covvfit's --horizon.")
+                              help="Covvfit's --horizon.")
 
             def _btn_scan():
                 _scan_req = (bool(st.session_state.get("acooc_want_scan"))
@@ -1511,7 +1515,7 @@ def app():
                 elif _wait_graph:
                     _why = "Waits for the panel check of every city"
                 elif _resume:
-                    _why = "Stopped: resumes the stopped locations, then the cross-check"
+                    _why = "Stopped: resumes the stopped cities, then the cross-check"
                 elif _scan_req and _done:
                     _why = "Done for " + ", ".join(
                         _l.split("(")[0].strip() for _l in st.session_state.get("acooc_scanner_results") or {})
@@ -1531,8 +1535,8 @@ def app():
                     _nl = len(st.session_state.get("acooc_cooc_tasks") or {}) or len(selected_locations)
                     _why = ("Looks outside your panel in every city · "
                             + _dur(_run_estimate(_nd, _nl)["scan"]))
-                if st.button("Resume deep scan" if _resume else
-                             "Re-run deep scan" if _scan_old else "Run deep scan",
+                if st.button("Resume lineage search" if _resume else
+                             "Re-run lineage search" if _scan_old else "Run lineage search",
                              key="acooc_btn_scan", use_container_width=True,
                              type="primary" if (_scan_old and not _outstanding) else "secondary",
                              disabled=(_wait_graph
@@ -1672,7 +1676,7 @@ def app():
                         )
                         _scanner_tasks[_loc] = _stask.id
                         scanner_panels[_loc] = list(_run_panel)
-                        logger.info(f"Submitted deep scan for {_loc}")
+                        logger.info(f"Submitted lineage search for {_loc}")
             st.session_state["acooc_scanner_tasks"] = _scanner_tasks
             st.session_state["acooc_scanner_panels"] = scanner_panels
 
@@ -1863,9 +1867,9 @@ def app():
             _PHASES = [
                 ("completeness", "Panel check", "Panel check", [_RUN_STAGES[0]]),
                 ("deconvolution", "Deconvolution", "Deconvolution", [_RUN_STAGES[1]]),
-                ("covvfit", "CovvFit", "CovvFit — growth advantages", [_RUN_STAGES[4]]),
+                ("covvfit", "CovvFit", "Covvfit — growth advantages", [_RUN_STAGES[4]]),
                 ("scanner", "Deep scan",
-                 "Deep scan — then the cross-check of what it found"
+                 "Lineage search — then the cross-check of what it found"
                  + ("" if _deep_on else " (panel positions only)"),
                  [_RUN_STAGES[2], _RUN_STAGES[3]]),
             ]
@@ -2108,7 +2112,7 @@ def app():
             # mark for both showed ✓ after LolliPop with CovvFit not run)
             _MARK = {"label:Deconvolution":
                          "LolliPop" + _mark(_deconv_outstanding, _RUN_STAGES[1:2])
-                         + " · CovvFit" + _mark(_covvfit_outstanding, _RUN_STAGES[4:5]),
+                         + " · Covvfit" + _mark(_covvfit_outstanding, _RUN_STAGES[4:5]),
                      "Lineages": _mark(_scan_outstanding, _RUN_STAGES[2:4])}
             _render_section_tabs(_MARK)
             _active_section = st.session_state["acooc_section"]
@@ -2148,12 +2152,11 @@ def app():
                   st.caption(_lA["samples"]
                              + (f" · {_waitA} cit{'ies' if _waitA != 1 else 'y'} still being "
                                 "checked" if _waitA else "")
-                             + " · Seen = its own combinations of mutations on 2 or more "
+                             + " · Seen = its co-occurrences on 2 or more "
                              "amplicons of a sample, as in the tree (step 3).")
               elif _cooc_outstanding:
                   st.caption("\u23f3 Checking your panel in the data\u2026")
-              st.caption("Variant shares over time per city, with LolliPop. The plots can only "
-                         "show lineages that are in the panel; what is outside it is step 3. "
+              st.caption("Variant shares over time per city, with LolliPop. "
                          "Undetermined = the share no panel variant can take; a low "
                          "value doesn't prove the panel is complete.")
               _dc1, _dc2, _dc3 = st.columns(3)
@@ -2184,9 +2187,6 @@ def app():
                   # render_location_grid; here only when show_deconv is set.
                   if show_deconv:
                       st.markdown("#### Variant deconvolution")
-                      st.caption("Primary output — estimated variant proportions over time. "
-                                 "Undetermined = the share no panel variant can take; a low "
-                                 "value doesn't prove the panel is complete.")
                       if location in st.session_state.location_results:
                           # one colour per variant in every location, the same
                           # colours CovvFit gets (2026-10-09; was by position)
@@ -2214,9 +2214,8 @@ def app():
                       st.markdown("<div style='font-weight:600;font-size:13px;'>"
                                   "🧬 Signature similarity (Jaccard)</div>",
                                   unsafe_allow_html=True)
-                      st.caption("How much each pair of panel variants shares mutations "
-                                 "— high similarity means deconvolution may struggle to "
-                                 "tell them apart.")
+                      st.caption("Share of signature mutations each pair of panel variants "
+                                 "has in common (0 = none, 1 = all).")
                       with st.expander("Show similarity heatmap", expanded=False):
                           render_jaccard_heatmap(
                               variants=all_selected_variants,
@@ -2232,9 +2231,8 @@ def app():
                   st.markdown("<div style='font-weight:600;font-size:13px;'>"
                               "🧬 Signature similarity (Jaccard)</div>",
                               unsafe_allow_html=True)
-                  st.caption("How much each pair of panel variants shares mutations "
-                             "— high similarity means deconvolution may struggle to "
-                             "tell them apart. (Same for every city.)")
+                  st.caption("Share of signature mutations each pair of panel variants "
+                             "has in common (0 = none, 1 = all). The same for every city.")
                   with st.expander("Show similarity heatmap", expanded=False):
                       render_jaccard_heatmap(
                           variants=_run_panel,
@@ -2264,13 +2262,13 @@ def app():
               _cvf = _failed.get("covvfit", {}).get(_ALL)
               if _cvr or _covvfit_outstanding or _cvf:
                   st.markdown("---")
-                  st.markdown("#### Growth advantages (CovvFit)")
+                  st.markdown("#### Growth advantages (Covvfit)")
                   if _covvfit_outstanding:
-                      st.caption("CovvFit running (progress above).")
+                      st.caption("Covvfit running (progress above).")
                   elif _cvf == _STOPPED:
-                      st.caption("CovvFit was stopped. Press Re-run CovvFit to start it again.")
+                      st.caption("Covvfit was stopped. Press Re-run Covvfit to start it again.")
                   elif _cvf:
-                      st.error(f"CovvFit failed: {_cvf}")
+                      st.error(f"Covvfit failed: {_cvf}")
                   if _cvr and not _covvfit_outstanding:
                       _render_covvfit(_cvr, color_map=_variant_colors(),
                                       checked=list(location_names))
@@ -2278,9 +2276,9 @@ def app():
               st.markdown("---")
               _nxa, _nxb = st.columns([2, 1])
               _nxa.markdown("**Next · step 3.** These plots only show the lineages in your "
-                            "panel. The deep scan names what is outside it.")
+                            "panel. The lineage search names what is outside it.")
               with _nxb:
-                  if st.button("Find what is outside the panel \u2192", key="acooc_go_scan",
+                  if st.button("Step 3 · Lineages \u2192", key="acooc_go_scan",
                                use_container_width=True):
                       st.session_state["acooc_section"] = "Lineages"
                       st.rerun()
@@ -2318,11 +2316,10 @@ def app():
               # the data is now said in words on the abundance tab.
 
               if _active_section == "Lineages":
-                st.markdown("#### Candidates")
-                st.caption("Which lineages are really there. Your panel rows have their ★ "
-                           "check now; the deep scan adds what's outside your panel, then the "
-                           "cross-check checks them in every city. The evidence for one "
-                           "lineage: step 4.")
+                st.markdown("#### Lineages")
+                st.caption("Your panel's lineages and the lineages found outside it, per city. "
+                           "The lineage search finds them; the cross-check then checks each "
+                           "in every city.")
                 _ls1, _ls2 = st.columns([1, 2])
                 with _ls1:
                     _btn_scan()
@@ -2575,10 +2572,8 @@ def app():
                     from components import variants_table as _vt
                     st.markdown("---")
                     st.markdown("**Every lineage, per city**")
-                    st.caption("Evidence from reads only, one column per city. The overview "
-                               "covers all cities; click a city cell for its details. Hover "
-                               "anything for more; + Add puts a lineage in your panel — "
-                               "re-run to apply.")
+                    st.caption("One column per city; the overview covers all cities. + Add "
+                               "puts a lineage in your panel; re-run to apply.")
                     # the chosen city (click a city code in the table header)
                     if st.session_state.get("acooc_tree_city") not in _ready_locs:
                         st.session_state["acooc_tree_city"] = min(
@@ -2731,7 +2726,7 @@ def app():
                             "<span style='width:14px;height:14px;border-radius:50%;flex:none;"
                             "border:2px solid #cbd5e1;border-top-color:#475569;"
                             "animation:acoocspin .9s linear infinite;'></span>"
-                            "<span style='font-size:13px;color:#1f2937;'><b>Deep scan running</b> — "
+                            "<span style='font-size:13px;color:#1f2937;'><b>Lineage search running</b> — "
                             "lineages not in your panel and novel patterns appear here when it ends."
                             "</span></div>", unsafe_allow_html=True)
                     if "acooc_recomb_parents" not in st.session_state:
@@ -2890,20 +2885,20 @@ def app():
                         _what = {"findings_check": "the found lineages' check",
                                  "panel_check_ext": "the panel's weeks",
                                  "sample_qc_ext": "the earlier samples' coverage"}
-                        st.warning("The last deep scan could not finish everything: "
+                        st.warning("The last lineage search could not finish everything: "
                                    + " · ".join(f"{_what.get(_k, _k)} in {', '.join(sorted(_c))}"
                                                 for _k, _c in sorted(_bad.items()))
                                    + ". Those cities' rows are incomplete — a lineage can show "
                                      "fewer weeks than it has, and lose its + Add. Re-run the "
-                                     "deep scan.")
+                                     "lineage search.")
                     # the found rows come from a deep scan with another panel
                     # (2026-11-04): say so once, above the tree
                     _scp = st.session_state.get("acooc_scanner_panels") or {}
                     _scp_old = next((p for p in _scp.values() if set(p) != set(_run_panel)), None)
                     if _scp_old is not None and _findings:
-                        _tr_note = ("Found rows: deep scan with the previous panel ("
+                        _tr_note = ("Found rows: lineage search with the previous panel ("
                                     + _panel_diff(_scp_old, _run_panel)
-                                    + ") · Re-run deep scan to update them"
+                                    + ") · Re-run lineage search to update them"
                                     + (" · " + _tr_note if _tr_note else ""))
                     # 2026-11-20: the found rows in one sentence above the tree
                     # (process/candidates.py): which lineages are ready, how many
@@ -2914,11 +2909,12 @@ def app():
                         _cl = _cand_line(_cand_rows(_findings))
                         if _cl:
                             st.markdown(_cl)
-                            st.caption("Confirmed = seen in enough cities and weeks on "
-                                       "well-covered samples. Ready to add = confirmed several "
-                                       "weeks in a row (+ Add on its row in the tree).")
+                            st.caption("Confirmed = on the last 4 weeks: seen in 2 or more "
+                                       "cities and 2 or more weeks, in one of the last 2 weeks, "
+                                       "one city on 2 or more samples. Add = confirmed and seen "
+                                       "in each of the last 3 weeks.")
                     elif not _scan_running and not _scan_res_all:
-                        st.caption("Outside your panel: nothing yet. Run the deep scan to "
+                        st.caption("Outside your panel: nothing yet. Run the lineage search to "
                                    "find the lineages your panel does not have.")
                     from process.sample_qc import well_covered as _wc_q
                     _swell = {_c: {str(_d)[:10]: bool(_wc_q(_q)) for _d, _q in
@@ -2973,8 +2969,7 @@ def app():
                             st.session_state["acooc_tree_city"] = _click["city"]
                         st.rerun()
 
-                    st.caption("Next · step 4: click a lineage's name for its evidence, "
-                               "sample by sample.")
+                    st.caption("Next · step 4, Evidence: click a lineage's name.")
 
             def _assess_checks(_v):
                 """a lineage's check results as the tree has them, one per

@@ -62,7 +62,9 @@ def candidates_line(c: dict, limit: int = 8) -> str:
     """The found rows in one sentence (markdown; '' without rows). A table of
     them stood here for an hour (2026-11-20) and repeated the tree row by row,
     most rows "early, 0 cities"; what the tree does not say at a glance is
-    which lineages are ready and how many are not."""
+    which lineages are ready and how many are not. Worded with the tree's
+    status words since 2026-12-03 (Add, Watch): "ready to add" and "early"
+    were a second set of names for the same rows."""
     rows = (c or {}).get("rows") or []
     if not rows and not (c or {}).get("name_only"):
         return ""
@@ -77,15 +79,15 @@ def candidates_line(c: dict, limit: int = 8) -> str:
     wait = [r for r in rows if r["status"] == "not checked"]
     parts = []
     if ready:
-        parts.append(f"**{len(ready)} confirmed and ready to add:** {names(ready)}")
+        parts.append(f"**Add, {len(ready)}:** {names(ready)}")
     if conf:
-        parts.append(f"**{len(conf)} confirmed, not yet ready to add:** {names(conf)}")
+        parts.append(f"**Watch (confirmed), {len(conf)}:** {names(conf)}")
     if early:
-        parts.append(f"{len(early)} early (found, not confirmed)")
+        parts.append(f"not confirmed: {len(early)}")
     if wait:
-        parts.append(f"{len(wait)} waiting for their check")
+        parts.append(f"check running: {len(wait)}")
     if (c or {}).get("name_only"):
-        parts.append(f"{c['name_only']} named only")
+        parts.append(f"named without co-occurrences of their own: {c['name_only']}")
     if not ready and not conf:
         parts.insert(0, "**nothing confirmed**")
-    return "**Outside your panel** — " + " · ".join(parts) + "."
+    return "**Outside your panel** · " + " · ".join(parts)
