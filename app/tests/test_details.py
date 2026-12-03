@@ -63,35 +63,3 @@ def test_without_clinical_data_the_rows_are_left_out():
     assert "Wastewater · samples counted" in html and "Clinical ·" not in html
 
 
-def test_coocs_table_counts_every_pair_and_marks_common_partners():
-    vt = _vt()
-    d = {"pairs": {"per_date_all": {"2026-09-12": [["24469A+24604G", 0.66, 300, False],
-                                                    ["6183G+6196A", 0.98, 900, True]],
-                                     "2026-09-19": [["6183G+6196A", 0.90, 500, True]]}}}
-    html = vt._cooc_table({C[0]: d}, [C[0]])
-    # 2026-10-27: one row per genome region; a region whose pairs all have a
-    # backbone mutation is marked; pairs in the hover. 2026-10-28: the label
-    # counts mutations, the rows are in genome order
-    assert "6,183–6,196 · 2 mutations" in html and "2 · 98 %" in html
-    assert "24,469–24,604 · 2 mutations · with a backbone mutation" in html
-    assert html.index("6,183–6,196") < html.index("24,469–24,604")
-    assert "24469A + 24604G (backbone mutation)" in html
-
-
-def test_pairs_closer_than_a_read_are_one_region():
-    vt = _vt()
-    d = {"pairs": {"per_date_all": {"2026-09-12": [["22792T+22896G", 1.0, 900, True],
-                                                    ["22893G+23021G", 1.0, 900, True],
-                                                    ["23021G+23039G", 1.0, 900, True],
-                                                    ["8350C+8393A", 0.99, 900, True]]}}}
-    html = vt._cooc_table({C[0]: d}, [C[0]])
-    assert "22,792–23,039 · 5 mutations (3 pairs)" in html and "8,350–8,393 · 2 mutations" in html
-    assert "amplicon" in html and "stretch" not in html
-
-
-def test_couldnt_answer_says_why():
-    vt = _vt()
-    base = {"status": "unmeasured", "freq": 0.3, "why": ""}
-    assert vt._why_short(dict(base, cov=65, cov_raw=142546)) == "<100"
-    assert vt._why_short(dict(base, cov=500, cov_raw=500, freq=0.02)) == "1–5 %"
-    assert vt._why_short(dict(base, cov=500, cov_raw=500, link_n=8)) == "link"

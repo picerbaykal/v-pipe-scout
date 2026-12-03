@@ -209,11 +209,7 @@ def _dashed(color):
     return f"background:#fff;border:1.5px dashed {color};color:{color};"
 
 
-# cell styles, shared with the legend
-S_PRESENT = _fill(GREEN, "#fff")
-S_NOTFOUND = _fill(AMBER, "#422006")
 S_NOMARK = _fill("#e5e7eb", "#4b5563")
-S_NODATA = _dashed(GREY)
 S_FOUND = _fill(RED, "#fff")
 S_ONEDAY = _dashed(RED)
 S_NAMED = _fill("#f3f4f6", "#6b7280")   # not confirmed: grey, neither yes nor no
@@ -243,14 +239,6 @@ def _cell(label, style, tip, sel) -> str:
 
 def _empty(tip, sel):
     return _cell("–", "", tip, sel)
-
-
-def _range(vals):
-    vals = [v for v in vals if v is not None]
-    if not vals:
-        return "–"
-    lo, hi = min(vals), max(vals)
-    return f"{lo}" if lo == hi else f"{lo}–{hi}"
 
 
 def _pl(n, word):
@@ -295,14 +283,7 @@ S_OPEN = "background:#fff;color:#374151;border:1.5px dashed #9ca3af;"
 # seen by its single mutations, but no sample with specific co-occurrences
 # (2026-10-26): light, outlined green, weaker than the filled green
 S_SINGLE = "background:#f0fdf4;color:#15803d;box-shadow:inset 0 0 0 1.5px #86efac;"
-# kept for the legend of older pieces and the deep scan's own cells
-S_PRESENT_LIGHT = "background:#fff;color:#14532d;box-shadow:inset 0 0 0 1.5px #16a34a;"
-S_NOTFOUND_LIGHT = "background:#fff;color:#78350f;box-shadow:inset 0 0 0 1.5px #f59e0b;"
-S_FOUND_LIGHT = "background:#fff;color:#7f1d1d;box-shadow:inset 0 0 0 1.5px #dc2626;"
 MIXED_BG, PALE_BG, PALE_FG = "#b4bac3", "#f3f4f6", "#6b7280"
-S_MIXED = _fill(MIXED_BG, "#111827")
-S_PALE = _fill(PALE_BG, PALE_FG) + "box-shadow:inset 0 0 0 1px #e5e7eb;"
-S_FEW = _fill(PALE_BG, "#374151") + "box-shadow:inset 0 0 0 1px #9ca3af;"   # too few markers
 D_PALE = f"background:{PALE_BG};box-shadow:inset 0 0 0 1px #d1d5db;"   # a pale day square
 
 
@@ -340,15 +321,6 @@ def _few_clear(d):
     """Present in the sum, but clear in fewer than evidence.min_days samples."""
     c = _clear_samples(d)
     return c is not None and len(c) < _num()["ed"]
-
-
-def _well_note(d):
-    """' — 1 of 12 samples well covered: read with care' for cell hovers."""
-    n, k = d.get("n_samples"), d.get("n_well")
-    if not n or k is None:
-        return ""
-    return (f" — {k} of {n} {_pl(n, 'sample')} well covered"
-            + (": read with care" if k * 2 < n else ""))
 
 
 def _clear_note(d):
@@ -468,76 +440,6 @@ def _basis_samples(d):
     return [(x, m) for x, m in tl if well_covered(q.get(x))], "well"
 
 
-def _summary(d):
-    """One line for the selected city: the answer, and what it rests on (the
-    trend arrows were removed 2026-10-16: the details calendar shows the
-    samples)."""
-    n_mk, p, a, u = _vote_counts(d)
-    if n_mk == 0:
-        return _vote_text(d)
-    st = _state(d)
-    word = _WORD.get(st, "too few reads")
-    samples, basis = _basis_samples(d)
-    clear = [x for x, m in samples if m == "present"]
-    k = len(samples)
-    if basis == "weighted":
-        nw = d.get("n_well")
-        txt = (f"{word} on all {k} {_pl(k, 'sample')}, weighted by coverage"
-               + (f" ({nw} well covered)" if nw is not None else ""))
-    elif basis == "well":
-        txt = f"{word} on the {k} well-covered {_pl(k, 'sample')}"
-    else:
-        txt = f"{word} · weak: no well-covered sample, all {k} samples counted"
-    if clear:
-        txt += (f" · last {_short_date(clear[-1])}" if basis == "well"
-                else f" · clearly present in {len(clear)}, last {_short_date(clear[-1])}")
-    return txt
-
-
-# hover symbols (2026-10-13): short tips instead of sentences; the legend
-# explains them once
-SYM = {"present": "✓", "absent": "✗", "between": "~", "low": "?", "nofit": "≠"}
-
-
-def _marker_syms(d, n_max=6):
-    """'4214C 50 % ✓ · 8350C 0 % ✗ · 1148T 40 reads ?' from a check's detail."""
-    out = []
-    for x in d.get("detail") or []:
-        reads = x.get("cov_raw", x.get("cov", 0)) or 0
-        f, st, why = x.get("freq"), x.get("status"), x.get("why") or ""
-        m = x["marker"]
-        if not reads:
-            out.append(f"{m} no reads ?")
-        elif why.startswith("under"):                 # too few reads at the marker
-            cnt = x.get("cov", reads) or 0
-            out.append(f"{m} {reads:,} reads ?" if cnt >= reads else
-                       f"{m} {reads:,} reads, count as {cnt:,} ?")   # low-coverage samples
-        elif "cover a neighbour" in why:              # share fine, too few reads to test the link
-            out.append(f"{m} {100 * (f or 0):.0f} % ({x.get('link_n', 0)} linked reads) ?")
-        elif "look like" in why:                      # its reads look like another lineage
-            out.append(f"{m} {100 * (f or 0):.0f} % ≠")
-        else:
-            sym = ("✓" if st == "present" or why.startswith("present")
-                   else "✗" if why.startswith("absent") else "~")
-            out.append(f"{m} {100 * (f or 0):.0f} % {sym}"
-                       + (" (share only)" if "share only" in why else ""))
-    more = f" · +{len(out) - n_max}" if len(out) > n_max else ""
-    return " · ".join(out[:n_max]) + more
-
-
-def _pairs_text(pev, limit=3):
-    """'3 Oct (well covered): 22879A+22899C 77 % of 10,098, 23854A+24077A 60 %
-    of 14,802 · 25 Sep (thin): …' — the specific co-occurrences behind a cell."""
-    q = pev.get("positive_well") or []
-    out = []
-    for dt in sorted(pev.get("positive") or [], reverse=True)[:limit]:
-        prs = ", ".join(f"{x[0]} {100 * x[1]:.0f} % of {x[2]:,}"
-                        + ("" if len(x) < 4 or x[3] else " (backbone mutation)")
-                        for x in pev["per_date"].get(dt, []))
-        out.append(f"{_short_date(dt)} ({'well covered' if dt in q else 'thin'}): {prs}")
-    return " · ".join(out)
-
-
 def _cell_tip(v, city, d, extra=""):
     """'XFG · Basel — mixed (1 ✓ 1 ✗ of 2 ★) · 2 well-covered samples · 4214C
     50 % ✓ · 8350C 0 % ✗' (+ why it was checked)."""
@@ -552,7 +454,6 @@ def _cell_tip(v, city, d, extra=""):
     if pev.get("positive") or pev.get("measured"):
         # one line per point (2026-10-26; the tip keeps line breaks)
         nk, sp, sa, su = _vote_counts(d)
-        seen_m = [x["marker"] for x in (d.get("detail") or []) if x.get("status") == "present"]
         # short (2026-12-01): the pairs themselves are in the details
         single = (f"markers: {sp} of {nk} seen" + (f", {su} without answer" if su else "")
                   ) if nk else "no marker of its own"
@@ -626,52 +527,6 @@ def _det_link(gid):
     return f"<span class='det' data-grp='{gid}'>details <span class='arr'>▸</span></span>"
 
 
-_SHORT = {"present": "✓ present", "absent": "✗ absent", "mixed": "◐ mixed",
-          "thin": "? too few reads", "uncovered": "? no reads at its markers"}
-
-
-def _square(x, m, mk, detail, quality):
-    """'27 Aug · ✓ well covered (depth 9,212 · 84 % ≥ 100×) · ✗ absent —
-    4214C 0 % of 12,480 reads ✗ · …'"""
-    style, _meaning = mk.get(m, mk["unknown"])
-    extra, _qtxt = _qual_bits(quality, x)
-    q = (quality or {}).get(x)
-    head = ""
-    if q:
-        num = f"(depth {q.get('median', 0):,.0f} · {100 * q.get('share_100', 0):.0f} % ≥ 100×)"
-        head = ("▧ low coverage " if extra is None else "✓ well covered ") + num + " · "
-    if extra is None:                  # low coverage: stripes over its colour
-        extra = _LOWQ_EMPTY if m in ("thin", "uncovered") else _LOWQ
-    tip = (_short_date(x) + " · " + head + _SHORT.get(m, m)
-           + (" — " + detail[x] if (detail or {}).get(x) else ""))
-    return f"<i style='{style}{extra}' data-tip='{_e(tip)}'></i>"
-
-
-def _cal_line(d, top, low=None):
-    """The newest check.calendar_samples samples, and before them, after a
-    small gap, any older sample where it was clearly present (2026-10-13)."""
-    tl = [(x, m) for x, m in (d.get("timeline") or []) if m != "unknown"]
-    if not tl:
-        return ""
-    n = _cal_max()
-    mk = _day_marks(top, low)
-    det, q = d.get("day_detail") or {}, d.get("quality") or {}
-    try:
-        from process.sample_qc import well_covered
-    except Exception:
-        well_covered = lambda _q: False                      # noqa: E731
-    # older samples that matter: where it was present, and the well-covered
-    # ones (the cell may rest on them)
-    older = [(x, m) for x, m in tl[:-n] if m == "present" or well_covered(q.get(x))]
-    head = "".join(_square(x, m, mk, det, q) for x, m in older)
-    if older:
-        hidden = len(tl) - n - len(older)
-        head += (f"<span class='gap' data-tip='{hidden} older {_pl(hidden, 'sample')} "
-                 f"not shown (low coverage, without it)'>⋯</span>")
-    return ("<span class='cal' style='margin-left:0'>" + head
-            + "".join(_square(x, m, mk, det, q) for x, m in tl[-n:]) + "</span>")
-
-
 # Outside links (2026-10-13): the lineage's wastewater page on GenSpectrum
 # (mutation heatmaps, chosen city) and its ★ markers in clinical sequences on
 # CoV-Spectrum (which lineages carry them, alone or together).
@@ -679,8 +534,6 @@ GENSPECTRUM_WW = ("https://genspectrum.org/swiss-wastewater/covid?locationName={
                   "&samplingDate=Most+recent+30+days&granularity=day&analysisMode=variant"
                   "&sequenceType=nucleotide&signatureType=computed&variant={lineage}*"
                   "&minProportion=0.8&minCount=15&minJaccard=0.75&timeFrame=6months")
-COVSPECTRUM_MUTS = ("https://cov-spectrum.org/explore/World/AllSamples/Past6M/variants"
-                    "?nucMutations={muts}")
 
 
 def _ext(url, text, tip=""):
@@ -693,10 +546,6 @@ def _ww_link(v, city):
     return GENSPECTRUM_WW.format(city=quote_plus(city), lineage=quote_plus(v))
 
 
-def _clin_link(muts):
-    return COVSPECTRUM_MUTS.format(muts=quote_plus(",".join(muts)))
-
-
 # ── the details' words (2026-10-20): numbers in plain words ──────────────
 def _check_cfg_safe():
     try:
@@ -705,31 +554,6 @@ def _check_cfg_safe():
     except Exception:
         from process.cooc import CHECK_DEFAULTS
         return dict(CHECK_DEFAULTS)
-
-
-def _city_line(d):
-    """'2:0 · 9 samples, 4 well covered · seen on 1 alone, 28 Aug'"""
-    parts = [_counts_label(d)]
-    n, k = d.get("n_samples"), d.get("n_well")
-    if n:
-        parts.append(f"{n} {_pl(n, 'sample')}" + (f", {k} well covered" if k is not None else ""))
-    clear = _clear_samples(d) or []
-    if clear:
-        parts.append(f"seen on {len(clear)} alone, last {_short_date(clear[-1])}")
-    if d.get("own_missing"):
-        parts.append(f"only mutations {d.get('parent') or 'its parent'} carries too seen")
-    return " · ".join(parts)
-
-
-def _share_text(x):
-    """'44.1 % of 65 counted reads (142,546 in total)' — the share is computed
-    on the counted reads; until 2026-10-20 it was printed next to the total."""
-    cov, raw, f = x.get("cov", 0) or 0, x.get("cov_raw", x.get("cov", 0)) or 0, x.get("freq")
-    if not raw or f is None:
-        return "no reads"
-    if cov < raw:
-        return f"{100 * f:.1f} % of {cov:,} counted reads ({raw:,} in total)"
-    return f"{100 * f:.1f} % of {raw:,} reads"
 
 
 def _answer_text(x):
@@ -756,158 +580,7 @@ def _answer_text(x):
             f"{100 * (link or 0):.0f} %, needs {c['link_min'] * 100:g} %")
 
 
-def _together_text(x):
-    """'96 % of 1,240 reads' — the co-occurrence at the mutation's neighbours."""
-    if x.get("link") is not None and x.get("link_n"):
-        return f"{100 * x['link']:.0f} % of {x['link_n']:,} reads"
-    if "share only" in (x.get("why") or ""):
-        return "no neighbour in reach"
-    return "–"
-
-
-# ── Which mutations "reads together" is about (2026-10-26) ──────────────────
-# The check counts, for a marker, the reads that also reach another position of
-# the lineage and match it there (process.cooc.accumulate_check_stats). Those
-# neighbours are the lineage's own mutations on the same amplicon: the same
-# combination W-ASAP shows per amplicon (TA.1, Zürich, Sep–Oct: 6196A with
-# 6183G, its amplicon 20 at Jaccard .97; 23157G with 23148C and 23401T, its
-# amplicon 75 at 1.0). The hover names them, with how many lineages carry each:
-# the marker is the specific part, a neighbour carried by thousands of lineages
-# only places it on the right background.
-NB_SPAN = 300      # bases one read covers -- FALLBACK since 2026-11-10: with the
-                   # amplicon inserts readable, a neighbour is any mutation on an
-                   # amplicon that carries the marker (a read comes off one)
-NB_RARE = 500      # neighbours carried by fewer lineages are named one by one
 _NB_CACHE: dict = {}
-
-
-def _amps_safe():
-    """The amplicon inserts [(name, start, end)], or [] without a BED
-    (2026-11-10): what one read can carry is decided by the amplicon."""
-    try:
-        from process.amplicons import get_inserts
-        return get_inserts()
-    except Exception:
-        return []
-
-
-def _amp_num(name):
-    """'SARS-CoV-2_INSERT_75' -> '75'."""
-    m = re.search(r"(\d+)$", str(name or ""))
-    return m.group(1) if m else str(name or "")
-
-
-def _reach_words():
-    return ("on the same amplicon" if _amps_safe()
-            else f"within a read's reach ({NB_SPAN} bases)")
-
-
-def _pango_sig():
-    """(signatures, parent, carriers) from the page's pango loader, or None."""
-    # the tree file the page uses (api.pango_loader.tree_info), loaded once per
-    # file; not imported from the page module, which would run the page
-    try:
-        from api.pango_loader import PangoLoader, tree_info
-        from process.variant_explorer import _indices
-        t = tree_info()
-        if _NB_CACHE.get("tree") != t["id"]:
-            _NB_CACHE.clear()
-            _NB_CACHE["tree"], _NB_CACHE["loader"] = t["id"], PangoLoader(t["file"])
-        _raw, sigs, parent, _t = _indices(_NB_CACHE["loader"])
-    except Exception:
-        return None
-    if _NB_CACHE.get("sigs") is not sigs:
-        from collections import Counter
-        _NB_CACHE["sigs"] = sigs
-        _NB_CACHE["car"] = Counter(m for v in sigs.values() for m in v)
-    return sigs, parent, _NB_CACHE["car"]
-
-
-def _neighbours(v, m):
-    """[(mutation, inherited from the parent, lineages carrying it)] of `v`
-    that one read can carry together with marker `m`, nearest first; None
-    without pango data. With the amplicon inserts: every mutation on an
-    amplicon that carries m (2026-11-10); without: within NB_SPAN bases."""
-    ps = _pango_sig()
-    if not ps:
-        return None
-    sigs, parent, car = ps
-    pos = lambda t: int("".join(ch for ch in t if ch.isdigit()) or 0)   # noqa: E731
-    p, psig = pos(m), sigs.get(parent.get(v, ""), set())
-    reach = [(s, e) for _n, s, e in _amps_safe() if s <= p <= e]
-    if reach:
-        lo, hi = min(s for s, _e in reach), max(e for _s, e in reach)
-        near = lambda q: lo <= q <= hi                                    # noqa: E731
-    else:
-        near = lambda q: 0 < abs(q - p) <= NB_SPAN                        # noqa: E731
-    nb = [t for t in sigs.get(v, set()) if t != m and near(pos(t))]
-    return [(t, t in psig, car.get(t, 0)) for t in sorted(nb, key=lambda t: abs(pos(t) - p))]
-
-
-def _together_tip(v, x):
-    """The hover of 'reads together': which of the lineage's mutations the
-    marker's reads were checked against."""
-    m = x.get("marker", "")
-    nb = _neighbours(v, m)
-    if nb is None:
-        return ""
-    if not nb:
-        return (f"no other {v} mutation that one read can carry with {m} ({_reach_words()}): "
-                "judged on its share alone")
-    rare = sorted([t for t in nb if t[2] < NB_RARE], key=lambda t: t[2])
-    common = [t for t in nb if t[2] >= NB_RARE]
-    named = ", ".join(f"{t} ({'' if inh else 'new in ' + v + ', '}in {n:,} "
-                      f"{_pl(n, 'lineage')})" for t, inh, n in rare)
-    lo, hi = (min(t[2] for t in common), max(t[2] for t in common)) if common else (0, 0)
-    more = (f"{len(common)} common {_pl(len(common), 'one')} (in "
-            f"{lo:,}{'' if lo == hi else f'–{hi:,}'} lineages: "
-            f"{', '.join(t[0] for t in common[:4])}{' …' if len(common) > 4 else ''})"
-            if common else "")
-    head = (f"{100 * x['link']:.0f} % of {x['link_n']:,} reads carrying {m} also carry {v}'s "
-            "mutations they reach. " if x.get("link") is not None and x.get("link_n") else "")
-    return (head + f"{v}'s mutations {_reach_words()} as {m}: "
-            + "; ".join(t for t in (named, more) if t)
-            + f". {m} is the specific part; a common one only shows it sits on the "
-            "lineage's background, not on another branch's")
-
-
-# ── All cities, one square per week (2026-10-22): on top of the city lines in
-#    a row's details. Each square is the cells' vote on every sample of every
-#    city that week (process.national); striped = fewer than 2 well-covered
-#    samples that week. ──────────────────────────────────────────────────────
-_NAT_WORD = {"present": "seen", "absent": "not seen", "mixed": "tie",
-             "not_covered": "too few reads"}
-
-
-def _nat_line(per_city, top, low=None):
-    """'All 6 cities  ■■■□□  6:0 (1) · seen' — or "" without data."""
-    try:
-        from process.national import national
-        nat = national(per_city)
-    except Exception:
-        return ""
-    if not nat or not nat["weeks"]:
-        return ""
-    mk = _day_marks(top, low)
-    sq = []
-    for w in nat["weeks"]:
-        a = w["answer"]
-        m = {"present": "present", "absent": "absent", "mixed": "mixed"}.get(a["verdict"], "thin")
-        style, _ = mk[m]
-        extra = "" if w["n_well"] >= 2 else (_LOWQ_EMPTY if m == "thin" else _LOWQ)
-        cities = " · ".join(f"{city_name(c)} {_NAT_WORD.get(v, v)}"
-                            for c, v in w["cities"].items())
-        tip = (f"week of {_short_date(w['start'])} · {_counts_label(a)} · "
-               f"{_NAT_WORD.get(a['verdict'], '')} · {w['n_samples']} "
-               f"{_pl(w['n_samples'], 'sample')}, {w['n_well']} well covered — {cities}")
-        sq.append(f"<i style='{style}{extra}' data-tip='{_e(tip)}'></i>")
-    a, n_c = nat["answer"], nat["n_cities"]
-    tip = ("all cities pooled, every sample in the chosen dates: its own mutations seen : "
-           "not seen (couldn't answer), the same rule as the cells")
-    return (f"<div class='dl'><b class='dn'>All {n_c} {_pl(n_c, 'city')}</b>"
-            f"<span class='cal' style='margin-left:0'>{''.join(sq)}</span>"
-            f"<span data-tip='{_e(tip)}'><b>{_e(_counts_label(a))}</b> · "
-            f"{_e(_NAT_WORD.get(a['verdict'], ''))}</span></div>")
 
 
 _CLIN_WORLD = "https://cov-spectrum.org/explore/World/AllSamples/Past6M/variants?nucMutations={muts}"
@@ -1066,175 +739,6 @@ def _week_block(v, per_city, cities, clin=None, parent=None):
     return (f"<table class='wkt'><tr><th></th>{head}<th></th></tr>{''.join(rows)}</table>" + legend)
 
 
-def _pair_pos(k):
-    ps = []
-    for m in str(k).split("+"):
-        mm = re.match(r"^(\d+)", m)
-        if mm:
-            ps.append(int(mm.group(1)))
-    return (min(ps), max(ps)) if ps else (0, 0)
-
-
-def _cooc_table(per_city, cities):
-    """Its coocs seen, one row per amplicon (2026-11-10; per stretch of genome
-    since 2026-10-27): pairs on one amplicon count once for a sample, since a
-    read comes off one amplicon. Without the inserts, pairs with a gap of at
-    most check.stretch_span bases are one stretch, as before. Cell = samples
-    where a pair of the row was seen · best share; the pairs are in the hover.
-    This regroups the saved pairs itself, so it follows the inserts without a
-    re-scan."""
-    seen, backbone = {}, set()                 # pair -> city -> {date: share}
-    for c in cities:
-        pev = (per_city.get(c) or {}).get("pairs") or {}
-        # every pair seen on its counted samples; results saved before only
-        # kept the best-read pair of each stretch
-        pd = pev.get("per_date_all") or pev.get("per_date") or {}
-        for day, lst in pd.items():
-            for x in lst or []:
-                k, share = x[0], float(x[1] or 0)
-                if len(x) > 3 and not x[3]:
-                    backbone.add(k)
-                d = seen.setdefault(k, {}).setdefault(c, {})
-                d[day] = max(d.get(day, 0.0), share)
-    if not seen:
-        return ""
-    amps, amp_of = _amps_safe(), {}
-    if amps:
-        # one row per amplicon (2026-11-10): TA.1's 23,148-23,604 was one row
-        # under the distance rule and is amplicons 75 and 76, as W-ASAP shows
-        from process.amplicons import amplicon_of_pair
-        by_amp, loose = {}, []
-        for k in sorted(seen, key=_pair_pos):
-            lo, hi = _pair_pos(k)
-            a = amplicon_of_pair(lo, hi, amps)
-            if a is None:
-                loose.append([k])          # no read can carry it: its own row
-            else:
-                by_amp.setdefault(a, []).append(k)
-        groups = sorted(by_amp.values(), key=lambda g: _pair_pos(g[0])) + loose
-        amp_of = {id(g): a for a, g in by_amp.items()}
-    else:
-        span = int((_check_cfg_safe() or {}).get("stretch_span", 400))
-        groups, last = [], None
-        for k in sorted(seen, key=_pair_pos):
-            lo, hi = _pair_pos(k)
-            if groups and lo - last <= span:
-                groups[-1].append(k)
-                last = max(last, hi)
-            else:
-                groups.append([k])
-                last = hi
-    def stat(g, c):
-        days = {}
-        for k in g:
-            for day, sh in (seen[k].get(c) or {}).items():
-                days[day] = max(days.get(day, 0.0), sh)
-        return len(days), (max(days.values()) if days else 0.0)
-    # the 8 regions seen on the most samples, shown in genome order (2026-10-28)
-    order = sorted(groups, key=lambda g: (-sum(stat(g, c)[0] for c in cities), _pair_pos(g[0])))
-    shown, more = sorted(order[:8], key=lambda g: _pair_pos(g[0])), max(0, len(order) - 8)
-    head = "".join(f"<th>{_e(city_code(c))}</th>" for c in cities)
-    rows = []
-    n_bb = int((_check_cfg_safe() or {}).get("pair_common", 2000))
-    for g in shown:
-        cells = []
-        for c in cities:
-            n, b = stat(g, c)
-            sty = ("background:#97c459" if n >= 3 else "background:#c0dd97" if n == 2 else
-                   "background:#eaf3de" if n == 1 else "color:#d1d5db")
-            cells.append(f"<td style='{sty}'>{f'{n} · {100 * b:.0f} %' if n else '–'}</td>")
-        lo, hi = _pair_pos(g[0])[0], max(_pair_pos(k)[1] for k in g)
-        weak = all(k in backbone for k in g)
-        muts = sorted({m for k in g for m in k.split("+")}, key=lambda m: _pair_pos(m)[0])
-        tip = (f"{len(muts)} mutations: {', '.join(muts)} · pairs seen in this amplicon: " + "; ".join(
-            k.replace("+", " + ") + (" (backbone mutation)" if k in backbone else "") for k in g)
-            + (f" · backbone mutation: inherited from a deep ancestor and carried by more than "
-               f"{n_bb:,} lineages, so weaker evidence; a sample also needs an amplicon without one"
-               if any(k in backbone for k in g) else ""))
-        # mutations, not pairs (2026-10-28): 13 mutations of one amplicon make
-        # 78 pairs; the mutations are what an amplicon view lists
-        an = amp_of.get(id(g))
-        lab = ((f"amplicon {_amp_num(an)} · " if an else "")
-               + f"{lo:,}–{hi:,} · {len(muts)} {_pl(len(muts), 'mutation')}"
-               + (f" ({len(g)} {_pl(len(g), 'pair')})" if len(g) > 1 else "")
-               + (" · with a backbone mutation" if weak else ""))
-        best = max(g, key=lambda k: sum(len(v) for v in seen[k].values()))
-        q = quote_plus(best.replace("+", ","))
-        rows.append(f"<tr><td class='rl' style='{'color:#9ca3af' if weak else ''}' data-tip='{_e(tip)}'>"
-                    f"{_e(lab)}</td>{''.join(cells)}<td class='rr'>"
-                    + _ext(_CLIN_WORLD.format(muts=q), "World", f"clinical sequences carrying {best.replace('+', ' and ')}, worldwide")
-                    + " " + _ext(_CLIN_EUROPE.format(muts=q), "Europe", "the same, Europe only")
-                    + "</td></tr>")
-    return ("<div class='dh'>Its co-occurrences seen, by " + ("amplicon" if amp_of else "genome region")
-            + " <span class='dim'>(its own mutations together on the same reads; "
-            + ("pairs on one amplicon count once" if amp_of else "pairs closer than a read count once")
-            + "; in genome order; "
-            "cell = samples where seen · best share; hover a region for its mutations and pairs)"
-            "</span></div>"
-            f"<table class='wkt'><tr><th style='text-align:left'>"
-            f"{'amplicon · positions' if amp_of else 'genome region'}</th>{head}"
-            "<th style='text-align:left'>clinical</th></tr>"
-            f"{''.join(rows)}</table>"
-            + (f"<div class='dim' style='font-size:11px'>+ {more} more "
-               f"{_pl(more, 'amplicon') if amp_of else 'genome ' + _pl(more, 'region')}, "
-               "seen on fewer samples</div>"
-               if more else ""))
-
-
-def _why_short(x):
-    """why a mutation couldn't be answered, in a few characters (2026-10-27)"""
-    a = _answer_text(x)
-    if "needs 100" in a or "counted reads" in a or not x.get("cov"):
-        return "<100"
-    if "between" in a:
-        return "1–5 %"
-    if "neighbour" in a or "look like" in a:
-        return "link"
-    return "?"
-
-
-def _mut_grid(v, per_city, cities):
-    """Its mutations × city, share of counted reads (2026-10-27); its own
-    first, the ones it inherits tagged; 8 shown, the rest behind 'show all'."""
-    det = {c: {x.get("marker"): x for x in ((per_city.get(c) or {}).get("detail") or [])} for c in cities}
-    marks = list(dict.fromkeys(m for c in cities for m in det[c]))
-    if not marks:
-        return ""
-    any_d = next((d for d in per_city.values() if d and d.get("own") is not None), {}) or {}
-    own, par = set(any_d.get("own") or []), any_d.get("parent") or ""
-    pos = {m: i for i, m in enumerate(marks)}
-    marks.sort(key=lambda m: (0 if (not own or m in own) else 1, pos[m]))
-    head = "".join(f"<th>{_e(city_code(c))}</th>" for c in cities)
-
-    def row(m):
-        tag = ("" if not own else "<span class='dim'> own</span>" if m in own
-               else f"<span class='dim'> {_e(par or 'parent')}'s</span>")
-        cells = []
-        for c in cities:
-            x = det[c].get(m)
-            if not x:
-                cells.append("<td></td>")
-                continue
-            st, f = x.get("status"), x.get("freq")
-            txt = (_why_short(x) if st not in ("present", "absent") or f is None
-                   else f"{100 * f:.0f} %")
-            sty = ("background:#97c459" if st == "present" and (f or 0) >= .2 else
-                   "background:#c0dd97" if st == "present" else
-                   "color:#9ca3af" if st == "absent" else "color:#9ca3af;font-style:italic")
-            cells.append(f"<td style='{sty}' data-tip='{_e(city_name(c))}: {_e(_share_text(x))} · "
-                         f"{_e(_answer_text(x))}'>{txt}</td>")
-        lk = _ext(_clin_link([m]), m, "which lineages carry it in clinical sequences (CoV-Spectrum)")
-        return f"<tr><td class='rl mono'>{lk}{tag}</td>{''.join(cells)}</tr>"
-    first, rest = marks[:8], marks[8:]
-    t1 = f"<table class='wkt'><tr><th></th>{head}</tr>{''.join(row(m) for m in first)}</table>"
-    t2 = (f"<details><summary class='dim' style='font-size:11.5px;cursor:pointer'>show all "
-          f"{len(marks)}</summary><table class='wkt'><tr><th></th>{head}</tr>"
-          f"{''.join(row(m) for m in rest)}</table></details>" if rest else "")
-    return ("<div class='dh'>Its mutations, share of counted reads <span class='dim'>(couldn't "
-            "answer: &lt;100 = too few counted reads · 1–5 % = in between · link = its reads don't "
-            "look like the lineage nearby; hover for reads)</span></div>" + t1 + t2)
-
-
 def _detail_row(gid, v, per_city, cities, sel, n_cols, found=False, clin=None, parent=None,
                 tables=True):
     """The row's details: the recap (2026-12-01, _week_block): where and when
@@ -1286,23 +790,6 @@ def _vote_counts(d):
     return n_mk, n_p, n_meas - n_p, n_mk - n_meas
 
 
-def _vote_text(d):
-    """'1 present · 3 absent · 1 too few reads (of 5 ★ markers)' — exactly what
-    the verdict voted on: more present than absent (and >= check.min_present
-    present) -> present, more absent -> absent, a tie -> mixed (majority,
-    2026-10-20; until then >= 75 % present, <= 25 % absent)."""
-    n_mk, p, a, u = _vote_counts(d)
-    if n_mk == 0:
-        return "no marker — it can't be told apart from related lineages on its own"
-    parts = [f"{p} present", f"{a} absent"] + ([f"{u} too few reads"] if u else [])
-    return " · ".join(parts) + f" (of {n_mk} {_pl(n_mk, 'marker')})"
-
-
-def _marker_list(d):
-    r = d.get("reason", "")
-    return f" — {r.split(' — ', 1)[1]}" if " — " in r else ""
-
-
 def _thr():
     """The check's marker thresholds, from the config (so the words follow it)."""
     try:
@@ -1329,10 +816,6 @@ def _num():
     return {"mc": mc, "pf": _pct(pf), "af": _pct(af), "mp": _min_present(),
             "er": int(EVIDENCE_MIN_READS),
             "es": _pct(float(EVIDENCE_MIN_SHARE) * 100), "ed": int(EVIDENCE_MIN_DAYS)}
-
-
-_WORD = {"present": "present", "absent": "absent", "mixed": "mixed",
-         "few": "too few markers measured"}
 
 
 def _cov_factor():
@@ -1369,55 +852,6 @@ def _list_max(key, default):
         return int(get_cooc_setting(f"lists.{key}", default) or default)
     except Exception:
         return default
-
-
-def _breakdown(d, v, html=True):
-    """'2 present (≥ 5 % of ≥ 100 reads) · 1 at 1–5 % · 1 on reads unlike X ·
-    1 under 100 reads' — every marker in one of five parts, each part named
-    by its rule. Uses the per-marker groups when the result has them."""
-    mc, pf, af = _thr()
-    mk = d.get("markers")
-    if mk is None:                                   # results from before the groups
-        n_mk, p, a, u = _vote_counts(d)
-        cnt = {"present": p, "absent": a, "low": u}
-    else:
-        cnt = {}
-        for x in mk:
-            cnt[x["group"]] = cnt.get(x["group"], 0) + 1
-    b = (lambda t: f"<b>{t}</b>") if html else (lambda t: t)
-    parts = [(b(f"{cnt.get('present', 0)} present") if cnt.get("present") else "0 present")
-             + f" (≥ {_pct(pf)} % of ≥ {mc} reads)"]
-    if cnt.get("absent"):
-        parts.append(b(f"{cnt['absent']} absent") + f" (< {_pct(af)} % of ≥ {mc} reads)")
-    if cnt.get("between"):
-        parts.append(f"{cnt['between']} at {_pct(af)}–{_pct(pf)} %")
-    if cnt.get("nofit"):
-        parts.append(f"{cnt['nofit']} on reads unlike {v}")
-    if cnt.get("low"):
-        parts.append(f"{cnt['low']} under {mc} reads")
-    return " · ".join(parts)
-
-
-def _marker_details(d, v):
-    """Hover text: every marker with its numbers and what they mean."""
-    mc, pf, af = _thr()
-    mk = d.get("markers")
-    if not mk:
-        return _marker_list(d)
-    why = {"present": "present", "absent": "absent",
-           "between": f"at {_pct(af)}–{_pct(pf)} %: too much for noise, too little to count",
-           "nofit": f"≥ {_pct(pf)} %, but on reads that don't look like {v} at its other "
-                    "positions (another lineage carries it)",
-           "low": f"under {mc} reads"}
-    order = ["present", "absent", "between", "nofit", "low"]
-    out = []
-    for x in sorted(mk, key=lambda x: order.index(x["group"])):
-        f = x.get("freq")
-        num = (f"{f * 100:.1f} % of {x['cov']:,} reads" if f is not None and x["cov"]
-               else "no reads")
-        out.append(f"{x['marker']} {num} — {why[x['group']]}")
-    more = f" · +{len(out) - 10} more" if len(out) > 10 else ""
-    return " — " + " · ".join(out[:10]) + more
 
 
 # ── the Evidence calendar (2026-10-02): one square per sampling day of the
@@ -1533,12 +967,6 @@ def _cal_phrase(tl, word="present"):
     after = sum(1 for d, _m in cov if d > hits[-1])
     tail = "in the latest sample" if not after else f"last {_short_date(hits[-1])}"
     return f"{word} {len(hits)} of {len(cov)} {_pl(len(cov), 'sample')} · {tail}"
-
-
-def _star_phrase(tl):
-    """The ★ check's days, named as such so they can't be mixed up with the
-    deep scan's evidence days."""
-    return "markers: " + _cal_phrase(tl)
 
 
 def _panel_warn(per_city, in_panel):
@@ -1788,21 +1216,6 @@ def _finding_status(v, f, cities, has_children=False):
     return ("suggested" if has_children else "folded"), " · ".join(parts)
 
 
-def _weeks_text(wk):
-    """the weekly grade in words, for the hover (process.national.weekly)"""
-    need, n = wk.get("need", 3), wk.get("in_a_row", 0)
-    if wk.get("calendar"):
-        return (f"+ Add when confirmed and seen in each of the last {need} weeks: seen {n} in a "
-                "row" + (f"; under {wk.get('span', 4)} weeks with samples in these dates"
-                         if wk.get("short") else ""))
-    days = (_check_cfg_safe() or {}).get("add_days", 28)
-    tail = " · ".join(f"{_short_date(w['end'])} {w['status']}" for w in (wk.get("weeks") or [])[-need - 2:])
-    return (f"+ Add when {need} weeks in a row are confirmed, each on the {days} days up to that "
-            f"Sunday: {n} of {need}" + (f" ({tail})" if tail else "")
-            + (f"; these dates fit {len(wk.get('weeks') or [])}, choose {days + 7 * (need - 1)} days "
-               "or more" if wk.get("short") else ""))
-
-
 def _short_reason(f, cities):
     """What keeps a found lineage from + Add, in a few words (2026-10-27), the
     first that applies: thin samples only, 1 city, 1 week, then the weeks in
@@ -1845,23 +1258,6 @@ def _short_reason(f, cities):
     if not wk:
         return "re-run for weeks"
     return f"{wk.get('in_a_row', 0)} of {wk.get('need', 3)} weeks"
-
-
-def _counted_text(chk, cities):
-    """'its 6 samples with coocs: 13 Sep GE · 3 Oct BS, GR, TI, ZH · 4 Oct ZH'
-    (2026-10-27): when they were, newest last, so a run of recent samples
-    (an arrival) and scattered single ones read differently.
-    chk: {city: check_in_data result}."""
-    by_day = {}
-    for c in cities:
-        pev = ((chk or {}).get(c) or {}).get("pairs") or {}
-        for d in pev.get("positive") or []:
-            by_day.setdefault(str(d)[:10], []).append(city_code(c))
-    if not by_day:
-        return ""
-    n = sum(len(v) for v in by_day.values())
-    return (f"its {n} {_pl(n, 'sample')} with co-occurrences, oldest first: "
-            + " · ".join(f"{_short_date(d)} {', '.join(sorted(cs))}" for d, cs in sorted(by_day.items())))
 
 
 def _short_hover(f, cities, rs, wk, why):
@@ -2249,30 +1645,6 @@ def _finding_overview(v, f, cities, current_panel, has_children=False):
                 "(or only one sample, with half or more of its mutations absent): not counted", "#d1d5db", "#9ca3af", "ring")
 
 
-def _panel_evidence(per_city, sel, v="", gid="", in_panel=False):
-    """One line for the selected city (2026-10-13: the per-sample squares
-    moved into the row's details)."""
-    d = per_city.get(sel)
-    if not d:
-        return "<span class='dim'>no result in this city</span>"
-    n_mk, p, a, u = _vote_counts(d)
-    if n_mk == 0:
-        return ""                     # said once across the city cells (2026-10-20)
-    tip = _cell_tip(v, city_name(sel), d)
-    return (_panel_warn(per_city, in_panel)
-            + f"<span data-tip='{_e(tip)}'>{_e(_summary(d))}</span>"
-            + (_det_link(gid) if gid and d.get("timeline") else ""))
-
-
-def _panel_tint(per_city, sel):
-    """Row tint: the chosen city's cell colour (none when not measured)."""
-    d = per_city.get(sel)
-    if not d:
-        return None
-    _style, _label, dot, _ink, share = _scale(d)
-    return None if share is None else dot
-
-
 # a "family" row (an ancestor found through its descendants): neutral cells,
 # so its ★ check doesn't read as a red "found" lineage (2026-10-14)
 S_FAMILY = "background:#f3f4f6;color:#4b5563;box-shadow:inset 0 0 0 1px #d1d5db;"
@@ -2357,32 +1729,6 @@ def _after_text(a, html=True):
     return t
 
 
-_CAL = {  # one-day finding, per sample from its day on: square style, meaning
-    "day": (f"background:{RED};", "the day it was seen"),
-    "seen": ("background:#fca5a5;", "back, but too weak to count as a day"),
-    "gone": ("background:#9ca3af;", f"covered (≥ {_num()['mc']} reads), not there"),
-    "uncovered": ("background:#fff;border:1.5px dashed #9ca3af;", "too few reads at its positions"),
-    "unknown": ("background:#e5e7eb;", "no coverage data (re-run)"),
-}
-_CAL_WORD = {"latest": "latest sample", "seen_again": "back, weak",
-             "not_covered": "not covered since", "not_seen": "gone since"}
-
-
-def _after_cal(a):
-    """A one-day finding as a tiny calendar: one square per sample from its
-    day to the last sample, plus one or two words."""
-    tl = (a or {}).get("timeline") or []
-    if not tl:
-        return ""
-    sq = "".join(f"<i style='{_CAL.get(m, _CAL['unknown'])[0]}' "
-                 f"data-tip='{_e(_short_date(d) + ': ' + _CAL.get(m, _CAL['unknown'])[1])}'></i>"
-                 for d, m in tl)
-    w = _CAL_WORD.get(a.get("state"), "")
-    wst = " style='color:#b91c1c;font-weight:600'" if a.get("state") in ("latest", "seen_again") else ""
-    return (f"<span class='cal' data-tip='{_e(_after_text(a, html=False))}'>{sq}</span>"
-            f"<span class='calw'{wst}>{_e(w)}</span>")
-
-
 def _short_date(d):
     """'2026-08-22' -> '22 Aug'."""
     try:
@@ -2391,12 +1737,6 @@ def _short_date(d):
         return f"{x.day} {x.strftime('%b')}"
     except Exception:
         return str(d)
-
-
-_REGION_TIP = ("genome regions = separate stretches of the genome where evidence reads "
-               "were seen (each read covers ~250 bases; overlapping reads merge into one "
-               "region). More regions = independent pieces of the genome agree, so a "
-               "PCR artefact or one convergent mutation is unlikely.")
 
 
 def _ev_quality(d):
@@ -2416,60 +1756,6 @@ def _ev_quality(d):
     if k == 0:
         return ", all low coverage" if len(known) == len(dates) else ""
     return f" ({k} well covered)"
-
-
-def _finding_evidence(f, sel, gid=""):
-    pc = f.get("per_city", {}) or {}
-    d = pc.get(sel)
-    n_cities = sum(1 for x in pc.values() if int(x.get("days", 0) or 0) >= 1)
-    if d is None:
-        where = (f" · evidence in {n_cities} other {_pl(n_cities, 'city')}" if n_cities else "")
-        return f"<span class='dim'>not seen in this city{where}</span>"
-    n = int(d.get("days", 0) or 0)
-    if d.get("xcheck"):
-        chk = d.get("check") or {}
-        fi = ", ".join(city_name(x) for x in d.get("found_in") or [])
-        why = (f"not named by this city's lineage search; its markers were checked here because "
-               f"it was found in {fi}")
-        return (f"<span data-tip='{_e(why)}'>{_e(_summary(chk))}</span>"
-                + (_det_link(gid) if gid and chk.get("timeline") else ""))
-    if n == 0:
-        return ("<span class='dim'>not confirmed — reads point to it but also fit related "
-                "lineages; no sample with specific evidence</span>")
-    stars, regs = d.get("stars") or [], d.get("regions") or []
-    facts = (f"lineage search: {n} {_pl(n, 'sample')} · "
-             + (f"{len(stars)} {_pl(len(stars), 'marker')}" if stars else "no marker")
-             + f" · {len(regs)} genome {_pl(len(regs), 'region')}"
-             + (" · 1 day " + _after_text(d["after"], html=False)
-                if n == 1 and d.get("after") else ""))
-    tl = (d.get("check") or {}).get("timeline")
-    if tl:
-        nn = _num()
-        scan_tip = (f"The lineage search counts a sample when reads with the lineage's mutations "
-                    f"are ≥ {nn['er']} reads and ≥ {nn['es']} % of the sample's reads. The ★ "
-                    f"samples are the check's vote on its specific markers (≥ {nn['mp']} "
-                    f"present at ≥ {nn['pf']} %): a different, stricter question. " + facts
-                    + ". " + _REGION_TIP)
-        txt = (f"<span>{_e(_summary(d.get('check') or {}))}</span>"
-               f" <span class='dim' data-tip='{_e(scan_tip)}'>· lineage search: evidence on "
-               f"{n} {_pl(n, 'sample')}{_e(_ev_quality(d))}</span>")
-    else:                                        # results from before 2026-10-02
-        txt = (f"{n} {_pl(n, 'sample')} · "
-               + (f"{len(stars)} {_pl(len(stars), 'marker')}" if stars else "no marker")
-               + f" · <span data-tip='{_e(_REGION_TIP)}'>{len(regs)} genome "
-               f"{_pl(len(regs), 'region')}</span>")
-        if n == 1 and d.get("after"):
-            txt += _after_cal(d["after"]) or (" — " + _after_text(d["after"]))
-    # the deep scan's own evidence is thin (2026-10-14: was a bold "weak: no ★
-    # marker", which read as if the cells' ★ check had no marker)
-    weak = []
-    if not stars:
-        weak.append("no mutation specific to it")
-    if len(regs) <= 1:
-        weak.append("one amplicon only")
-    if weak and n >= _num()["ed"]:
-        txt += f"<span class='dim'> — lineage search evidence thin: {', '.join(weak)}</span>"
-    return txt + (_det_link(gid) if gid and tl else "")
 
 
 def _tree_cell(r, color, dot_kind, name_html, tip):
@@ -2836,7 +2122,6 @@ def build(cities, sel, rows, verdicts, findings, current_panel, ot=(),
                 # in the wastewater and couldn't be opened while hidden)
                 folded.append(v)
                 r = dict(r, depth=0, guides=[], last=True, has_children=False)
-            fam_desc = f.get("descendants") or []
             tip = (f"{v}: found by the lineage search, not in the panel"
                    " · click the name for its evidence (step 4)")
             name = f"<span class='nm' data-assess='{_e(v)}' style='color:{ncol}'>{_e(v)}</span>{chips}"
@@ -2852,7 +2137,6 @@ def build(cities, sel, rows, verdicts, findings, current_panel, ot=(),
                 cells = (f"<td class='nomk' colspan='{len(cities)}'>no mutation of its own — "
                          "all are shared with other lineages checked</td>")
             ev = ""
-            family = fkind == "covered"
             its = (f.get("itself") or {}).get(sel)
             if its:
                 # Jaccard with the lineages directly below it (found or in
@@ -2978,7 +2262,7 @@ def build(cities, sel, rows, verdicts, findings, current_panel, ot=(),
                      f"{nw} {_pl(nw, 'week')}</span>" if sample_well is not None and nw else "")
             if not info:
                 n_other = sum(1 for c, x in d.items() if c != sel)
-                return (f"<span class='dim'>not in this city"
+                return ("<span class='dim'>not in this city"
                         + (f" · in {n_other} other {_pl(n_other, 'city')}" if n_other else "")
                         + "</span>" + where)
             return _novel_evidence(m, info) + where
@@ -3067,27 +2351,17 @@ def _novel_evidence(muts, info):
     # the two shares only (2026-12-03): until then an arrow drew a conclusion
     # from them ("likely a real mutation + misread", "the mutations travel
     # together"); the page gives facts
-    hint = ""
     tip = ("In how many lineages its mutations are, with how many partners they are seen, "
            "and on what share of the reads covering all its positions they are together. "
            f"The check's present share is {_pct(pf * 100)} %.")
     phrase = _cal_phrase(tl, word="passes") if tl else ""
     clue = " · ".join(words)
     return (f"{_day_cal(tl, BLUE)}<span class='dim'>{_e(phrase)}</span>"
-            + (f"<br><span data-tip='{_e(tip)}'>{_e(clue)}<b>{_e(hint)}</b></span>" if clue else ""))
-
-
-def _li(style, sym, text):
-    return f"<span class='i'><i class='c' style='{style}'>{sym}</i>{text}</span>"
+            + (f"<br><span data-tip='{_e(tip)}'>{_e(clue)}</span>" if clue else ""))
 
 
 def _ld(style, text):
     return f"<span class='i'><i class='d' style='{style}'></i>{text}</span>"
-
-
-def _lc(d, found=False, extra=""):
-    st, lb = _scale(d, found=found)[:2]
-    return f"<i class='c' style='width:auto;padding:0 6px;{st}{extra}'>{_lab_html(lb)}</i>"
 
 
 def _chip(style, label):
@@ -3105,94 +2379,6 @@ def _lrow(title, items):
     return ("<div class='row'><span class='t'>" + title + "</span>"
             + "".join(item(x) for x in items) + "</div>")
 
-
-# "How to read this page" (2026-10-28): what the page shows, in its own words;
-# the rules, their settings and how they were tested are in RULES.md
-_LEGEND_ROWS = (
-    _lrow("A cell · one city, the chosen dates", [
-        "<b>k/n</b> = samples with its co-occurrences / samples where its pairs were read · a "
-        "<b>cooc</b> = two of its own mutations on the same reads, so on one amplicon · a "
-        "sample counts with co-occurrences on 2 or more amplicons, at least one without a backbone "
-        "mutation",
-        _chip(S_YES, "2/8") + "seen",
-        _chip(S_YES + _LOWQ_CELL, "1/8") + "seen only on thin samples: shown, not counted",
-        _chip(S_SINGLE, "0/8") + "only single mutations seen: shown, not counted",
-        _chip(S_NO, "0/8") + "not seen",
-        _chip(S_OPEN, "0/4") + "undecided: too few reads at its pairs",
-        _chip(S_NOMARK, "·") + "can't be checked with co-occurrences: no pairs read here",
-        "<span class='dim'>results from before pair counts: seen : not seen (couldn't answer), "
-        "the old vote of single mutations</span>",
-    ])
-    + _lrow("Overview · all cities, the last weeks", [
-        "<b>seen in a week</b> = its co-occurrences on a well-covered sample of that week (Monday to "
-        "Sunday) · thin samples are shown, not counted",
-        "<b>confirmed</b> = on the last 4 weeks: seen in 2 or more cities and 2 or more weeks, "
-        "seen in one of the last 2 weeks, and one city seen on 2 or more samples",
-        "<b>weeks bars</b> = one per calendar week, all cities, newest right; the height is the "
-        "number of cities with co-occurrences, the colours are the sample squares': <span class='wks' "
-        "style='align-items:flex-end'><i style='background:" + GREEN + ";height:8px'></i>"
-        "<i style='background:" + GREEN + ";height:20px'></i></span> co-occurrences in few or many cities · "
-        "<span class='wks' style='align-items:flex-end'><i style='background:#c0dd97;height:6px'></i>"
-        "</span> single mutations only · <span class='wks' style='align-items:flex-end'><i style='"
-        "background:#fff;box-shadow:inset 0 0 0 1px #d1d5db;height:3px'></i></span> not seen · line "
-        "= the 4 weeks the status uses · only co-occurrences on well-covered samples count · hover a bar for "
-        "its numbers",
-        _ld(f"background:{RED}", "<b>Add</b> · N weeks in a row: confirmed, and seen in each of "
-            "the last 3 weeks → + Add"),
-        _ld(f"border:2px solid {RED}", "<b>Watch</b> · why: seen in the last 2 weeks, not ready "
-            "(1 city, thin samples only, k of 3 weeks in a row)"),
-        _ld("border:2px solid #d1d5db", "<b>Fading</b> · last seen …: in the last 4 weeks, not "
-            "in the last 2 · <b>Earlier only</b> · last seen …: not in the last 4 weeks · compare "
-            "the clinical rows in the details"),
-        _ld(f"background:{GREEN}", "<b>In panel</b> · seen in k of n cities · confirmed: "
-            "seen = this lineage <b>or its children not in the panel</b>; a found child takes its "
-            "share out once added"),
-        _ld(f"border:2px solid {GREEN}", "<b>In panel</b> · seen in k of n cities, "
-            "<b>not confirmed</b>: co-occurrences in some cities, but not in 2 well-covered cities over "
-            "2 weeks — information only, not a yes"),
-        _ld(f"background:{AMBER}", "<b>In panel</b> · not seen in any city"),
-        _ld(f"background:{GREY}", "<b>In panel</b> · can't be checked: no mutation or pair of its own"),
-        _ld("border:2px solid #d1d5db", "<b>Covered</b> by X: its own mutations are on the reads "
-            "of X, below it · add X instead"),
-        _ld("border:2px solid #9ca3af", "names the lineage search suggested without co-occurrences of their own: "
-            "one closed line under the tree"),
-        _ld(f"border:2px solid {TRACKED}", "OT, not selected"),
-        "<span class='ncl' style='margin-left:0'>25C</span>the Nextstrain clade that starts at this "
-        "lineage and covers the lineages below it · <span class='ncl new' style='margin-left:0'>26F "
-        "new</span>a clade Nextstrain named after the last one in the tree this app was set up "
-        "with (which one: the tag's hover, and under the variant tree on the left) · a tag only, "
-        "the row is checked as every other",
-    ])
-    + _lrow("Details · click a cell or details ▸", [
-        "<b>weeks</b>: wastewater samples with co-occurrences; Europe and World clinical sequences "
-        "(X and below / all; striped = under 20 or still filling in); one square per sample "
-        "and city",
-        "<b>co-occurrences, by amplicon</b>: a read comes off one amplicon (ARTIC v5.4.2 inserts), so "
-        "pairs on one amplicon count once; “amplicon 75 · 13 mutations (78 pairs)” is one row; "
-        "pale = only pairs with a backbone mutation (carried by most lineages)",
-        "<b>its mutations</b>: share of reads per city · <100 too few reads · 1–5 % in between "
-        "· link = its reads don't look like the lineage",
-    ])
-    + _lrow("Unassigned", [
-        _li(S_NOVEL, "3", "<b>recurring</b>: no lineage carries it, on well-covered samples in "
-            "2 or more weeks · watch the next samples"),
-        "seen, not recurring · no evidence day",
-        _li(S_BROAD, "2", "fits too many lineages"),
-        _li(S_NEAR, "3", "◆ panel lineage ± 1 change (a hint)"),
-    ])
-    + _lrow("Look-up · no run needed", [
-        "<b>Investigate a variant</b>: one lineage, the same rules and answer as the tree",
-        "<b>Signal over time</b>: its data per week · shows, doesn't count",
-    ])
-    + _lrow("Good to know", [
-        "a found lineage can be a parent whose child is what circulates: the row is right for "
-        "the family; the child gets its own row once its own mutations are on enough reads",
-        "a child with 0–1 own mutations, or own mutations common elsewhere, stays inside its parent",
-        "a city with fewer than 2 well-covered samples can't count",
-        "Europe's clinical data is thin (mostly the UK and Germany)",
-        "the rules, their settings and how they were tested: RULES.md",
-    ])
-)
 
 # The legend (2026-12-01, rewritten): three short rows above the tree, in the
 # page's current words (counted, not "seen"; tags; no entry for results saved
@@ -3232,14 +2418,6 @@ def _short_legend(new_after=None) -> str:
             "a name for its evidence</span>",
         ])
         + "</div>")
-
-
-SHORT_LEGEND = _short_legend()
-
-
-def legend_full_html() -> str:
-    """Every colour and symbol of the table, for "How to read this page"."""
-    return CSS + "<div class='lg'>" + _LEGEND_ROWS + "</div>"
 
 
 # ── the structural tree (left column): same rows and look, no evidence ──
