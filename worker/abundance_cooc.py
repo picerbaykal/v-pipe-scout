@@ -125,7 +125,7 @@ def run_deconv_lapis(
         round_sig: Significant figures LolliPop rounds "proportion" (and the
             two band columns) to; 0 = do not round. None keeps LolliPop's own
             default, which is 4 since v0.6.0 (2026-11-04, claude/deconv-seed).
-            CovvFit passes 0: it works out "other" as 1 - the sum of the
+            Covvfit passes 0: it works out "other" as 1 - the sum of the
             panel's shares, and on a sample the panel explains entirely the
             four-figure values can add up to 1.000119 (Laupen, 28 May), so
             "other" came out negative and covvfit stopped with "Negative value

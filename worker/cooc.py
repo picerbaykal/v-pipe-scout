@@ -15,20 +15,14 @@ completeness by:
 Returns a dict shaped for JSON serialization back through Celery.
 
 Note (2026-08): the LAPIS co-occurrence endpoint (PR #1768, `[position]`
-bracket fields in /aggregated) is deployed on WASAP, and query cost is
-confirmed independent of position count. The `scope.weeks` clamp has been
-removed from the default path on that basis.
+bracket fields in /aggregated) is deployed on WASAP. The `scope.weeks` clamp
+has been removed: the whole chosen date range is read.
 
-CAVEAT (2026-08-26, unverified): the "~5s full sweep" figure above has NOT
-been reproduced end-to-end. Measured cold benchmarks for a full BED-based
-sweep (this file's code path, one city, ~421 positions) were 11.7-17.9s,
-not ~5s — see cooc_investigation_summary.md. Separately, this file's
-_fetch_cooccurrence_for_date calls now use the `date` field instead of
-`samplingDate` (temporary LAPIS-side hack, see api/wiseloculus.py), which
-should help, but the combined fetch+classify wall time with this change has
-not yet been measured for a full sweep. Treat "~5s" as aspirational until
-re-benchmarked; do not assume the scope.weeks clamp removal is safe for the
-worst-case scenario (all variants, all cities, 6 months) without testing it.
+Running times (measured 2026-12-03, 6 cities, worker at 3 processes; the
+table is in app/subpages/abundance_cooc.py, _run_estimate): the panel check
+takes 9 s for 2 weeks and 39 s for 12 weeks; the lineage search 73 s and
+539 s. Not measured beyond 12 weeks. Queries filter on `samplingDate` (the
+`date` field was a temporary stand-in in 2026-08, see api/wiseloculus.py).
 
 2026-09: adds the new per-variant co-occurrence check ("panel_check" in the
 result): specific markers chosen with own-family-excluded carrier counts
@@ -267,7 +261,7 @@ def data_positions(location: str, start_date: datetime, end_date: datetime,
     min_share of >= min_cov covering reads in this city and window (LAPIS
     nucleotideMutations, pooled over the window). {position: {new bases}}.
 
-    Used by the deep scan (2026-10-02): today's positions come from lists
+    Used by the lineage search (2026-10-02): today's positions come from lists
     (cowwid names + panel), so a lineage's newest mutations — its best markers —
     and undesignated mutations were never fetched. The thresholds are the check's
     own (absent_freq, min_cov): a position is added when its mutation is "not
@@ -300,7 +294,7 @@ def lineages_check(location: str, start_date: datetime, end_date: datetime,
     markers are computed as if it alone were added to `panel`. Reads only the
     lineages' own signature positions (markers + neighbours for the link test).
 
-    Used by "Check in data" (one lineage) and by the deep scan for the lineages
+    Used by "Check in data" (one lineage) and by the lineage search for the lineages
     it found, so their table cells show the same measure as the panel's.
 
     Returns {dates, per_variant: {v: {markers, per_date: {date: {marker:
@@ -400,7 +394,7 @@ def lineages_check(location: str, start_date: datetime, end_date: datetime,
 def variant_check(location: str, start_date: datetime, end_date: datetime,
                   variant: str, panel: List[str],
                   progress_callback: Optional[Callable] = None) -> dict:
-    """"Investigate a variant" -> "Check in data": one lineage (lineages_check).
+    """Step 4 (Evidence), "Check in data": one lineage (lineages_check).
     Returns {variant, markers, pairs, dates, per_date}."""
     r = lineages_check(location, start_date, end_date, [variant], panel, progress_callback)
     pv = r["per_variant"].get(variant, {"markers": [], "per_date": {}})
@@ -443,7 +437,7 @@ def run_cooc_panel_completeness(
         bed_path: Path to amplicon BED. Defaults to /app_shared/data/ArticV542inserts.bed.
         progress_callback: Optional callback(step, message) for progress reporting.
         extra_positions: {position: {bases}} added to the completeness positions
-            (the deep scan's positions from the data, see data_positions).
+            (the lineage search's positions from the data, see data_positions).
 
     Returns:
         Dict with keys: location, dates, matched_counts, unexplained_counts, completeness,

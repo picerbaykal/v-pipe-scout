@@ -476,9 +476,9 @@ CHECK_DEFAULTS = {
                                  #   ZH in 1 of 4 weeks, came out confirmed while
                                  #   PJ.2.1, also 1 of 4, stayed early),
     # 2026-10-27: confirmed = cities AND weeks only. The two checks below are
-    # off: on the few samples with its coocs, jackpot gaps (an amplicon copied
+    # off: on the few samples with its co-occurrences, jackpot gaps (an amplicon copied
     # from another virus) read its mutations at 0 % and failed TA.1 on 3 of 6
-    # weeks, TK.1 on 2; the coocs (pairs few lineages outside its family carry)
+    # weeks, TK.1 on 2; the co-occurrences (pairs few lineages outside its family carry)
     # already tell it from its relatives. Absent mutations are shown in the
     # details and the Watch hover; 1 sample with half or more absent still folds.
     "confirm_use_pooled": False,  # check: its mutations seen together (confirm_pooled_freq)
@@ -512,7 +512,7 @@ CHECK_DEFAULTS = {
     "weekly_days": 49,           # the found lineages' check reads at least this many
                                  #   days back (3 windows of 28 days ending on Sundays,
                                  #   whatever weekday the dates end on), so + Add can be
-                                 #   judged on "last month"; the deep scan keeps the
+                                 #   judged on "last month"; the lineage search keeps the
                                  #   chosen dates (2026-10-27: the check is 2-7 s per
                                  #   city, the scan 34-74 s, ~70 % of it LAPIS reading)
     "add_weeks": 3,              # confirmed this many weeks in a row

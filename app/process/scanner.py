@@ -433,7 +433,7 @@ def scan_unexplained_patterns(
             from the completeness result; lets a one-day finding say whether
             later samples covered its positions (one_day_after).
         hotspots: positions where this city's data shows >= 2 different new
-            bases (the deep scan, from nucleotideMutations). None: taken from
+            bases (the lineage search, from nucleotideMutations). None: taken from
             the novel reads themselves (_multi_alt_positions). See
             _drop_hotspots.
 
@@ -931,7 +931,7 @@ def _drop_hotspots(patterns: List[dict], hotspots, day_tot: Dict[str, int],
     A pattern left with < 2 mutations (a real mutation + noise, e.g.
     11851T + 11878T) or one a pango lineage carries is no longer novel.
 
-    hotspots: positions from the data (deep scan); None -> positions where the
+    hotspots: positions from the data (lineage search); None -> positions where the
     novel reads themselves show >= 2 bases on days passing the day rule.
     Returns (kept patterns, {reads, patterns, positions}). No threshold of its
     own: the data side uses the check's absent_freq and min_cov."""

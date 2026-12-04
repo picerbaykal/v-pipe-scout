@@ -1,13 +1,28 @@
 """
-Abundance & Co-occurrence tab.
+Abundance & Co-occurrence page.
 
-Estimates variant abundance over time using LAPIS-sourced wastewater
-mutation data, with LolliPop deconvolution (including bootstrap confidence
-intervals) and pango-lineage-based sublineage enrichment.
+One page, four steps:
 
-Co-occurrence features (panel-completeness check, emerging-sublineage and
-de-novo variant detection) are live — powered by the LAPIS /aggregated
-[position] bracket syntax (PR #1768, deployed 2026-08-19 on WASAP 0.8.5).
+  1 · Set up     (left column) the variant panel, its place in the Pango tree,
+                 cities, dates, ▶ Run
+  2 · Abundance  variant shares over time per city with LolliPop (bootstrap
+                 intervals), growth advantages with Covvfit; the panel check
+                 says which panel lineages the reads show
+  3 · Lineages   the lineage search reads every combination of mutations on
+                 the reads of each city and names lineages outside the panel;
+                 the cross-check then checks each found lineage in every city.
+                 The result is the tree (components/variants_table.py)
+  4 · Evidence   one lineage: what is looked for, its status, the evidence
+                 per sample, what to do with it (components/assess_ui.py)
+
+The work runs on the worker (Celery tasks in worker/tasks.py): this file
+starts the tasks, polls them, and draws what has arrived. A new run cancels
+the previous run's unfinished tasks (_cancel_unfinished); the time estimate
+under ▶ Run comes from measured times (_run_estimate).
+
+Co-occurrence is read with the LAPIS /aggregated `[position]` bracket syntax
+(PR #1768, deployed 2026-08-19 on WASAP 0.8.5). Settings: app/config.yaml,
+read with utils.config.get_cooc_setting.
 """
 
 import streamlit as st
@@ -76,7 +91,7 @@ def _signature_of(lineage):
 
 
 def _explorer_clinical(d0, d1):
-    """the details' clinical rows for Investigate a variant (2026-10-27)"""
+    """the details' clinical rows for step 4 (Evidence) (2026-10-27)"""
     if not get_cooc_setting("clinical.enabled", default=True):
         return None
     out = {}
@@ -320,7 +335,7 @@ def _run_scope(selected_locations, all_selected_variants, start_date, end_date) 
     nothing new: a new run). Also the reasons and the tags for the run line.
 
     Until 2026-10-23 a panel change blocked every button until a new run,
-    and a new run cleared the deep scan: adding a lineage the deep scan found
+    and a new run cleared the lineage search: adding a lineage the lineage search found
     and then running the deconvolution was impossible without scanning again.
     Now each part keeps the panel it was made with (acooc_ran_panel for the
     panel check, acooc_deconv_panel, acooc_scanner_panels) and says when the
@@ -389,7 +404,7 @@ def _run_estimate(n_dates: int, n_locs: int) -> dict:
 
     Measured 2026-12-03 (worker/bench_times.py: the page's own tasks, 6
     cities, the worker at 3 processes, ranges ending 16 Nov):
-      dates   panel check   deep scan   cross-check
+      dates   panel check   lineage search   cross-check
         5         9 s          73 s         8 s      (2 weeks)
         8        15 s         204 s         9 s      (4 weeks)
        12        22 s         271 s        12 s      (6 weeks)
@@ -431,8 +446,8 @@ def _panel_diff(used, now) -> str:
 
 
 # Result tabs follow the loop (2026-11-20): step 1 is the left side (panel,
-# cities, dates); 2 abundance (LolliPop, CovvFit), with the panel in the data
-# in words; 3 candidates (deep scan and tree); 4 assess one lineage. The tabs
+# cities, dates); 2 abundance (LolliPop, Covvfit), with the panel in the data
+# in words; 3 lineages (lineage search and tree); 4 evidence for one lineage. The tabs
 # keep their keys ("Deconvolution", "Lineages") so the session state and the
 # run stages stay as they were; _SECTION_LABEL is what the button says.
 # Until then: "Panel check" first, with the stacked "explained by the panel"
@@ -442,7 +457,7 @@ _SECTION_GROUPS = [("Step 2 · Abundance", ["Deconvolution"]),
                    ("Step 3 · Lineages", ["Lineages"]),
                    # one lineage at a time (components/assess_ui.py, 2026-11-20;
                    # until then two tabs, "Signal over time" and "Investigate a
-                   # variant"): works without the deep scan, uses it when it's there
+                   # variant"): works without the lineage search, uses it when it's there
                    # named Evidence on the page (2026-12-01; "Assess · One lineage"
                    # until then); the key stays "Assess" for the session state
                    ("Step 4 · Evidence", ["Assess"])]
@@ -551,7 +566,7 @@ def _covvfit_location_figure(df, color_map: dict, height: int = 300):
 
 
 def _render_covvfit(r: dict, color_map: dict = None, checked: list = None) -> None:
-    """CovvFit's result (2026-10-09), one section for all locations (the
+    """Covvfit's result (2026-10-09), one section for all locations (the
     growth advantages are shared by them): what was fitted, the advantages
     between panel variants (each pair once, the faster one first), the rows
     against covvfit's "other" apart, the fitted curves per location (drawn
@@ -719,7 +734,7 @@ def app():
     st.session_state.setdefault("acooc_scanner_panels", {})
     # the kinds of task a run can start: (stage, tasks key, results key).
     # Stage names are the keys of acooc_failed; "stopped" there = Stop pressed.
-    # Each is {location: task id}, except CovvFit: one task for all locations,
+    # Each is {location: task id}, except Covvfit: one task for all locations,
     # under the key _ALL (2026-10-09).
     _RUN_STAGES = [("completeness", "acooc_cooc_tasks", "acooc_cooc_results"),
                    ("deconvolution", "acooc_location_tasks", "location_results"),
@@ -732,7 +747,7 @@ def app():
     def _cancel_unfinished(stages=None):
         """Cancel the tasks of these stages (all when None) that were started
         and are not collected, failed or stopped (2026-12-03). ▶ Run, a panel
-        re-run and Re-run deep scan dropped such tasks from the page's lists
+        re-run and Re-run lineage search dropped such tasks from the page's lists
         and left them running in the worker, where they kept sending requests
         next to the new run's (2 Dec: two runs close together, and one
         request to the data server timed out). Returns how many."""
@@ -775,7 +790,7 @@ def app():
         + st.session_state.get("acooc_scanner_added", [])))) >= 2
     has_locations = len(st.session_state.get("acooc_location_multiselect", [])) >= 1
     # a run = the completeness tasks of ▶ Run (2026-10-08: deconvolution and
-    # the deep scan have their own buttons)
+    # the lineage search have their own buttons)
     has_run = bool(st.session_state.get("acooc_cooc_tasks"))
 
     with col_controls:
@@ -963,7 +978,7 @@ def app():
             return False
         _busy = _any_running() or bool(st.session_state.get("acooc_trigger_run"))
 
-        # ── Step 5: Run analysis ──────────────────────────────────────────────
+        # ── Run analysis ─────────────────────────────────────────────────────
         can_run = (
             len(all_selected_variants) >= 2
             and len(selected_locations) >= 1
@@ -1004,7 +1019,7 @@ def app():
             _run_note = "keeps the current results"
         elif _scope["mode"] == "panel":
             # 2026-11-04: the panel check, then the deconvolution by itself;
-            # the deep scan (slow on long dates) stays, with its own button
+            # the lineage search (slow on long dates) stays, with its own button
             _run_label = "▶ Re-run with the new panel"
             _run_note = ("panel " + _panel_diff(_scope["ran_panel"], all_selected_variants)
                          + " · panel check, then the deconvolution · the lineage search stays "
@@ -1076,7 +1091,7 @@ def app():
                                 "bootstraps": _bs, "bandwidth": _bw}).id
             _ss["acooc_ran_locations"] = sorted(set(_ss.get("acooc_ran_locations") or []) | set(_add))
             if _had_scan:
-                # the new locations' deep scans start when their panel check
+                # the new locations' lineage searches start when their panel check
                 # is in; the cross-check (every scan x every location) starts over
                 _ss["acooc_want_scan"] = True
                 _cancel_unfinished({"cross-check"})
@@ -1097,7 +1112,7 @@ def app():
 
         # the panel changed, same dates (2026-10-23): only the panel check runs
         # again, for the run's cities (and any city added on the left); the
-        # deconvolution, deep scan and CovvFit stay and say they were made
+        # deconvolution, lineage search and Covvfit stay and say they were made
         # with the previous panel
         if st.session_state.get("acooc_trigger_panel"):
             _locs = list(dict.fromkeys(st.session_state.pop("acooc_trigger_panel")))
@@ -1132,7 +1147,7 @@ def app():
             # a new run: whatever the previous one still has running is cancelled
             _cancel_unfinished()
             # ▶ Run = completeness only (2026-10-08). Deconvolution, the deep
-            # scan (+ cross-check) and CovvFit start from their buttons, with
+            # scan (+ cross-check) and Covvfit start from their buttons, with
             # the cities, panel and dates saved here (acooc_ran_*).
             cooc_tasks = {}
             for loc in selected_locations:
@@ -1261,7 +1276,7 @@ def app():
                 logger.error(f"{stage} task failed for {loc}: {err}")
 
             # ── the run's saved settings: every button below uses them, never
-            #    the sidebar as it is now (2026-10-08). Before, the deep scan
+            #    the sidebar as it is now (2026-10-08). Before, the lineage search
             #    and cross-check read the sidebar when they started, so a panel
             #    or date change during a run gave a city a scan for other
             #    settings than its graph. ──────────────────────────────────────
@@ -1283,7 +1298,7 @@ def app():
                 return [l for l, tid in _t.items() if tid and l not in _r and l not in _f]
 
             # ── Buttons (2026-10-08): each sits in the tab where its result
-            #    appears (Deconvolution, CovvFit: Deconvolution tab; deep scan:
+            #    appears (Deconvolution, Covvfit: Deconvolution tab; lineage search:
             #    Lineages tab); ■ Stop in the progress box. ─────────────────────
             def _btn_deconv():
                 _open = _stage_open(*_RUN_STAGES[1])
@@ -1370,7 +1385,7 @@ def app():
                 return out
 
             def _btn_covvfit():
-                """CovvFit (2026-10-09): growth advantages of the panel variants
+                """Covvfit (2026-10-09): growth advantages of the panel variants
                 from the locations whose deconvolution is in. Settings in a
                 closed expander under the button."""
                 _open = _stage_open(*_RUN_STAGES[4])
@@ -1480,7 +1495,7 @@ def app():
                 _done = (bool(st.session_state.get("acooc_xcheck_tasks"))
                          and not _stage_open(*_RUN_STAGES[2])
                          and not _stage_open(*_RUN_STAGES[3]))
-                # 2026-10-23: the deep scan reads what the panel check's panel
+                # 2026-10-23: the lineage search reads what the panel check's panel
                 # doesn't explain, so it follows the panel check's panel. Panel
                 # changed on the left -> re-run the panel check first; a scan
                 # made with an older panel stays and can be re-run.
@@ -1591,7 +1606,7 @@ def app():
                             _fail("deconvolution", _loc, _e)
                         _new_collected = True
 
-            # CovvFit result (one task for all locations, 2026-10-09)
+            # Covvfit result (one task for all locations, 2026-10-09)
             _cvr_all = st.session_state.setdefault("acooc_covvfit_results", {})
             for _k, _tid in list((st.session_state.get("acooc_covvfit_tasks") or {}).items()):
                 if _tid and _k not in _cvr_all and _k not in _failed.get("covvfit", {}):
@@ -1634,10 +1649,10 @@ def app():
                         except Exception as _e:
                             _fail("completeness", _loc, _e)
                         _new_collected = True
-            # phase 2 — the deep scan: the worker reads today's positions plus
+            # phase 2 — the lineage search: the worker reads today's positions plus
             # those where the data shows a mutation and runs the scanner on them
             # (scope.data_positions; the graph stays on phase 1). Only after
-            # "Run deep scan" was pressed, which is possible once completeness
+            # "Run lineage search" was pressed, which is possible once completeness
             # is in for every location (2026-10-08: was per location as soon as
             # its own completeness was in). All locations start together, with
             # the run's saved settings. The task doesn't use the completeness
@@ -1667,7 +1682,7 @@ def app():
             st.session_state["acooc_scanner_panels"] = scanner_panels
 
             # ── phase 3: cross-check (2026-10-02) ─────────────────────────────
-            # A lineage the deep scan named in SOME city is checked by its ★
+            # A lineage the lineage search named in SOME city is checked by its ★
             # markers in EVERY city (the panel's check). A city's scan names a
             # lineage only from reads with >= 2 mutations beyond the panel, so a
             # young sublineage of a panel variant (PQ.16.1.1 under NB.1.8.1 in
@@ -1737,7 +1752,7 @@ def app():
             # Three kinds of outstanding work (2026-10-08), so a long
             # deconvolution doesn't hold back the scan's results and the reverse:
             #   completeness — the graph; deconvolution — the LolliPop plots;
-            #   scan — deep scan + cross-check, once "Deep scan" was pressed.
+            #   scan — lineage search + cross-check, once "Lineage search" was pressed.
             _cr_now = st.session_state.get("acooc_cooc_results", {})
             _sr_now = st.session_state.get("acooc_scanner_results", {})
             _want_scan = bool(st.session_state.get("acooc_want_scan"))
@@ -1848,7 +1863,7 @@ def app():
             _deep_on = get_cooc_setting("scope.data_positions", default=True)
             _ws = bool(st.session_state.get("acooc_want_scan"))
             # (key, short name, bar title, [(stage, tasks key, results key)]).
-            # The deep scan and its cross-check are ONE bar (2026-10-08): the
+            # The lineage search and its cross-check are ONE bar (2026-10-08): the
             # tree updates only when both are done, so "done" must mean both.
             _PHASES = [
                 ("completeness", "Panel check", "Panel check", [_RUN_STAGES[0]]),
@@ -1861,7 +1876,7 @@ def app():
             ]
 
             # each step's share of a task's time (2026-11-02, measured): the
-            # deep scan's 5 steps (positions, reading, naming, the checks at
+            # lineage search's 5 steps (positions, reading, naming, the checks at
             # once, done) and the panel check's 4 (preparing x2, reading,
             # aggregating). Equal shares made the bar and its "time left" jump.
             _STEP_W = {5: (0.03, 0.66, 0.17, 0.14, 0.0),
@@ -1903,7 +1918,7 @@ def app():
             def _phase_bars(live):
                 """The progress box: a summary line, then one bar per kind of
                 task that is running, split in one segment per location (each
-                with its name and state under it). For the deep scan a
+                with its name and state under it). For the lineage search a
                 location's segment is half its scan, half its cross-check."""
                 import time as _time
                 _ss = st.session_state
@@ -1944,7 +1959,7 @@ def app():
                         _nm = _l.split("(")[0].strip()
                         _f, _st, _msg = _one(*_stages[0], _l)
                         if len(_stages) == 2 and _st == "done":
-                            # deep scan done here → its cross-check
+                            # lineage search done here → its cross-check
                             _f2, _st2, _msg2 = _one(*_stages[1], _l)
                             # the cross-check is ~15 s of a ~1.5 min scan
                             # (2026-11-02; was half the bar)
@@ -2082,7 +2097,7 @@ def app():
             # Buttons persist selection across autorefresh (st.tabs ghosted +
             # reset to the first tab on each rerun). Grouped (2026-10-08) in the
             # order results arrive: panel and abundance (is the panel good
-            # enough for a deconvolution? then the deconvolution), the deep scan
+            # enough for a deconvolution? then the deconvolution), the lineage search
             # (lineages, signal over time), and the look-up. A mark on the label
             # tells the state of the tab's task: ✓ done, ⟳ running, ■ stopped,
             # ○ not started.
@@ -2095,7 +2110,7 @@ def app():
                     return " ✓"
                 return " ○"
             # the abundance tab holds two tasks: one mark each (2026-11-20; one
-            # mark for both showed ✓ after LolliPop with CovvFit not run)
+            # mark for both showed ✓ after LolliPop with Covvfit not run)
             _MARK = {"label:Deconvolution":
                          "LolliPop" + _mark(_deconv_outstanding, _RUN_STAGES[1:2])
                          + " · Covvfit" + _mark(_covvfit_outstanding, _RUN_STAGES[4:5]),
@@ -2174,7 +2189,7 @@ def app():
                       st.markdown("#### Variant deconvolution")
                       if location in st.session_state.location_results:
                           # one colour per variant in every location, the same
-                          # colours CovvFit gets (2026-10-09; was by position)
+                          # colours Covvfit gets (2026-10-09; was by position)
                           from components.multi_location_results import (
                               build_variant_color_map, create_variant_plot)
                           _rd = st.session_state.location_results[location]
@@ -2242,7 +2257,7 @@ def app():
                       else:
                           st.caption("Not started.")
 
-              # ── CovvFit: growth advantages (2026-10-09) ────────────────────
+              # ── Covvfit: growth advantages (2026-10-09) ────────────────────
               _cvr = (st.session_state.get("acooc_covvfit_results") or {}).get(_ALL)
               _cvf = _failed.get("covvfit", {}).get(_ALL)
               if _cvr or _covvfit_outstanding or _cvf:
@@ -2278,7 +2293,7 @@ def app():
               #    signal is made of, before the findings that fill the gaps) ─────
               _cr_all = st.session_state.get("acooc_cooc_results", {})
               # phase 1 is enough for the graph and the tree (panel variants and
-              # their +1 changes); the deep scan adds findings when it ends
+              # their +1 changes); the lineage search adds findings when it ends
               _ready_locs = [l for l in location_names if _cr_all.get(l) is not None]
               # last sampling date with data per city — the window may run past it
               _win_end = str((st.session_state.get("acooc_ran_dates")
@@ -2349,7 +2364,7 @@ def app():
                     return str(_n)
 
                 def _q_week(_loc):
-                    """the run's sample coverage plus the deep scan's for the
+                    """the run's sample coverage plus the lineage search's for the
                     weeks before the chosen dates (2026-10-27), for the
                     weekly grade: without it those samples never counted
                     as well covered"""
@@ -2411,7 +2426,7 @@ def app():
 
                     def _raw(_loc, _node):
                         """check_in_data's inputs for a found lineage in one city
-                        (deep scan first, else the cross-check), for the weekly
+                        (lineage search first, else the cross-check), for the weekly
                         grade (process.national.weekly, 2026-10-27)"""
                         for _src in ((_scan_res_all.get(_loc) or {}).get("findings_check_ext")
                                      or (_scan_res_all.get(_loc) or {}).get("findings_check") or {},
@@ -2654,7 +2669,7 @@ def app():
                             _findings[x["node"]] = _f(x, "1 day")
                         for x in _conf_ok + _broader:
                             _findings[x["node"]] = _f(x, "confirmed")
-                        # a lineage added since the deep scan is a panel row now
+                        # a lineage added since the lineage search is a panel row now
                         # (2026-11-04): not also a found row until the next scan
                         for _v in [v for v in _findings if v in set(_run_panel)]:
                             _findings.pop(_v)
@@ -2715,7 +2730,7 @@ def app():
                             "</span></div>", unsafe_allow_html=True)
                     if "acooc_recomb_parents" not in st.session_state:
                         st.session_state["acooc_recomb_parents"] = recombinant_parents()
-                    # names without coocs of their own (2026-10-27) leave the tree:
+                    # names without co-occurrences of their own (2026-10-27) leave the tree:
                     # no spine is drawn for them, they cover nothing, and their
                     # rows go flat into the closed line under the tree
                     _fold = set()
@@ -2774,7 +2789,7 @@ def app():
                         _rw = {}
                         for _c in _cities_all:
                             _cr = _cr_all.get(_c) or {}
-                            # the deep scan's 7-week check of the panel when there
+                            # the lineage search's 7-week check of the panel when there
                             # is one (2026-10-27), else the chosen dates' panel check
                             _ext = (((_scan_res_all.get(_c) or {}).get("panel_check_ext") or {})
                                     if isinstance(_scan_res_all.get(_c), dict) else {})
@@ -2822,7 +2837,7 @@ def app():
                             st.session_state["acooc_pango_parent"] = {}
                     # ── shares from YOUR deconvolution (process.track) ──
                     # 2026-11-05: the trial deconvolution and its button are gone.
-                    # Coocs decide whether to add a lineage; its size is read
+                    # Co-occurrences decide whether to add a lineage; its size is read
                     # afterwards from your own deconvolution, on the panel row.
                     # The trial ran a second fit of panel + every found row,
                     # which cost a run and made the other shares less stable
@@ -2875,7 +2890,7 @@ def app():
                                    + ". Those cities' rows are incomplete — a lineage can show "
                                      "fewer weeks than it has, and lose its + Add. Re-run the "
                                      "lineage search.")
-                    # the found rows come from a deep scan with another panel
+                    # the found rows come from a lineage search with another panel
                     # (2026-11-04): say so once, above the tree
                     _scp = st.session_state.get("acooc_scanner_panels") or {}
                     _scp_old = next((p for p in _scp.values() if set(p) != set(_run_panel)), None)
@@ -2957,7 +2972,7 @@ def app():
 
             def _assess_checks(_v):
                 """a lineage's check results as the tree has them, one per
-                city (the deep scan's, else the cross-check's, else the panel
+                city (the lineage search's, else the cross-check's, else the panel
                 check's), each with its city and its sample dates (2026-12-01),
                 so step 4 can draw a city's samples without a check of its own"""
                 _out = []
@@ -2986,7 +3001,7 @@ def app():
                   panel=st.session_state.get("acooc_ran_panel") or all_selected_variants,
                   cities=list(location_names), start_date=_rd[0], end_date=_rd[1],
                   # "Check in data" waits for the panel check only (its sample
-                  # coverage), not the deep scan
+                  # coverage), not the lineage search
                   celery_app=None if _cooc_outstanding else celery_app,
                   # the tree's inputs, so the answer is the tree's
                   quality={_l: (_r or {}).get("sample_qc") for _l, _r in

@@ -1,19 +1,28 @@
 """
 components/variants_table.py
 
-The "Variants" view of the Co-occurrence results page: the panel tree and
-the per-city evidence in ONE table (2026-09-30).
+The tree of step 3 (Lineages) on the Abundance & Co-occurrence page: the
+panel's lineages and the lineages found outside it, in one table.
 
-  Variant   the tree, coloured by the evidence in the chosen city; the
-            recombinant families (XEC, XFG, XDV → NB.1.8.1 …) under their
-            own root, not under B; "+ Add" next to a confirmed finding
-  cities    one cell per city — click a city code, or any cell of its column,
-            to colour the tree by it
-  Evidence  for the chosen city: what was counted (markers voted, days,
-            ★ markers, genome regions) and, in words, when a fact is weak
+  Lineage   the Pango tree down to the rows shown; recombinant families
+            (XEC, XFG, XDV → NB.1.8.1 …) under their own root, not under B.
+            Tags after the name: "OT" (officially tracked),
+            a Nextstrain clade at the lineage it starts with, violet with
+            "new" when the clade is not in the repository's tree file yet
+  Overview  all cities together: the status on calendar weeks (Add, Watch,
+            Fading, Earlier only, In panel; process.national.weekly) and one
+            bar per week; "+ Add" where the status offers it
+  cities    one cell per city: k/n, samples counted / samples read. Counted =
+            the lineage's co-occurrences (two of its own mutations on the same
+            read) on 2 or more amplicons of the sample. A click opens the
+            cell's details; a click on the name opens step 4 (Evidence)
 
-Below the tree: unnamed signal — novel patterns (recurring, then 1-day, in
-expandable groups) and patterns too broad to name, each with per-city days.
+Under the table: the short legend (_short_legend: Cells, Rows, Tags), then
+closed lines for what is not a row: names without co-occurrences of their
+own, unassigned patterns that recur, patterns too broad to name.
+
+Words on the page (2026-12-03): lineage search, co-occurrence, amplicon,
+counted, found, markers. Facts only: no sentence draws a conclusion.
 
 Rendered as a small bidirectional component (plain HTML + the Streamlit
 component message protocol, no build step): hover works inside it, and a
@@ -354,7 +363,7 @@ def _thin(d):
 
 def _no_pairs(d):
     """pair counts looked for, none read (2026-10-27): no pair of its own
-    mutations, or no reads at them — the coocs can't judge this city"""
+    mutations, or no reads at them — the co-occurrences can't judge this city"""
     pev = (d or {}).get("pairs") or {}
     return bool((d or {}).get("pairs_checked")) and not (pev.get("measured") or pev.get("positive"))
 
@@ -629,7 +638,7 @@ def _week_block(v, per_city, cities, clin=None, parent=None):
     week, oldest left, in three blocks that each name their number.
 
       wastewater  samples counted / samples read, all cities; the total at
-                  the end. Counted = the samples the cells count (coocs on 2
+                  the end. Counted = the samples the cells count (co-occurrences on 2
                   or more regions), so the cities' cells add up to this line
       clinical    share of sequences that are the lineage or below it, Europe
                   and World, as a percentage; a week under 20 sequences shows
@@ -744,7 +753,7 @@ def _detail_row(gid, v, per_city, cities, sel, n_cols, found=False, clin=None, p
     """The row's details: the recap (2026-12-01, _week_block): where and when
     the lineage is counted, next to the clinical sequences, then its absent
     mutations if any, and the way to its evidence (step 4). The two tables
-    that followed (coocs by amplicon, mutations by city) are gone from here:
+    that followed (co-occurrences by amplicon, mutations by city) are gone from here:
     their numbers were of other kinds than the cells' and had to be guessed;
     step 4 shows them per sample. tables=False: drawn inside step 4, so the
     link to it is left out."""
@@ -1108,8 +1117,8 @@ def _panel_overview(per_city, cities, wk=None, trial=None, stats=None):
 
 def _absent_line(chk):
     """The same line for every row (2026-10-27): its mutations on the samples
-    where its coocs were seen, all cities together (process.national.grade):
-    'its mutations on its 13 samples with coocs: 2 measured, 0 absent'. A
+    where its co-occurrences were seen, all cities together (process.national.grade):
+    'its mutations on its 13 samples with co-occurrences: 2 measured, 0 absent'. A
     lineage carries all its mutations; several absent on its own samples
     means the reads are probably a close relative (PJ.2.1, Sep-Oct: 4 of 19,
     all inherited from PJ.2)."""
@@ -1155,12 +1164,12 @@ def _cell_word(d):
 
 def _finding_status(v, f, cities, has_children=False):
     """'new' / 'covered' / 'named' / 'folded' / 'suggested' for a lineage the
-    reads suggested (a deep scan find), and the reason for folded / suggested
+    reads suggested (a lineage search find), and the reason for folded / suggested
     (2026-10-27).
 
-    new        its own coocs in at least one city (the cell's rule,
+    new        its own co-occurrences in at least one city (the cell's rule,
                process.national.city_seen): Watch, or Add to panel
-    folded     no coocs of its own anywhere — or coocs on a single sample with
+    folded     no co-occurrences of its own anywhere — or co-occurrences on a single sample with
                half or more of its measured mutations clearly missing pooled
                (BA.3.2 Genève July 32 of 32, XFW.1.1.1 7 of 9): listed in one
                closed line under the tree, with the reason
@@ -1239,7 +1248,7 @@ def _short_reason(f, cities):
     g = g or f.get("grade") or {}
     c = _check_cfg_safe() or {}
     if g and c.get("confirm_use_missing", False) and not g.get("ok_missing", True):
-        # its mutations on the samples with its coocs, all cities together;
+        # its mutations on the samples with its co-occurrences, all cities together;
         # absent = under check.absent_freq (1 %) (2026-10-27)
         on = (f" on its {g['n_counted']} {_pl(g['n_counted'], 'sample')}" if g.get("n_counted")
               else " (all samples)")
@@ -1286,7 +1295,7 @@ def _short_hover(f, cities, rs, wk, why):
         l1 = f"Add to panel: confirmed {rs['in_a_row']} weeks in a row ({', '.join(last)})"
     elif rs and rs["kind"] == "fading":
         # 2026-11-03: RV.2.1.1 read "Fading" here while it was 16 % of Europe's
-        # clinical sequences and rising. "Fading" is about the coocs in these
+        # clinical sequences and rising. "Fading" is about the co-occurrences in these
         # cities, not about the lineage everywhere.
         l1 = (f"Fading: last confirmed {_short_date(rs['last_confirmed'])}; no co-occurrence "
               "of its own on a well-covered sample since. Clinical shares: in the details.")
@@ -1324,10 +1333,10 @@ def _ovw(label, strip):
 def _calendar_strip(wk, keep=12):
     """One small bar per calendar week, all cities, newest right (2026-12-01,
     process.national.weekly): what was seen that week, not a verdict. The
-    height is the number of cities with coocs on a well-covered sample (the
+    height is the number of cities with co-occurrences on a well-covered sample (the
     full height = every city), so an arrival reads as a rising shape and
     scattered single samples as low stubs. The colours are the sample
-    squares' own (_kind_style): solid = coocs, striped = coocs on thin
+    squares' own (_kind_style): solid = co-occurrences, striped = co-occurrences on thin
     samples only, light = single mutations only; a low outline = not seen, a
     faint one = a week left out (no sample, or the newest with under half of
     the cities delivered). A line under the weeks the status is computed
@@ -1639,7 +1648,7 @@ def _finding_overview(v, f, cities, current_panel, has_children=False):
         return (kind, _ovw(_ovb(f"<b>Watch</b> <span style='color:#4b5563'>· {_e(reason)}</span>{sz_txt}",
                                 "background:#eff6ff;color:#1d4ed8;"), strip), hover, RED, RED, "ring")
     if kind in ("folded", "suggested"):
-        # no coocs of its own (2026-10-27): grey, the reason in the cells' words
+        # no co-occurrences of its own (2026-10-27): grey, the reason in the cells' words
         return (kind, _ovb(_e(why), "color:#6b7280;"),
                 "the lineage search found this name, but no city has co-occurrences of its own mutations "
                 "(or only one sample, with half or more of its mutations absent): not counted", "#d1d5db", "#9ca3af", "ring")
@@ -1674,7 +1683,7 @@ def _finding_cells(v, f, cities, sel):
                 c == sel))
             continue
         if chk and d.get("investigate"):
-            # "Investigate a variant" (2026-10-27): no deep scan behind it,
+            # step 4, "Check in data" (2026-10-27): no lineage search behind it,
             # the check alone, the same colours
             style, label, _dot, _ink, _share = _scale(chk, found=True)
             out.append(_cell(label, style, _cell_tip(v, city_name(c), chk), c == sel))
@@ -1740,7 +1749,7 @@ def _short_date(d):
 
 
 def _ev_quality(d):
-    """', all low coverage' / ' (1 well covered)' / '' for the deep scan's
+    """', all low coverage' / ' (1 well covered)' / '' for the lineage search's
     evidence samples in a city (2026-10-13): evidence only from low-coverage
     samples can come from few virus molecules (PQ.16.1.1 in Basel)."""
     dates = d.get("ev_dates") or []
@@ -2606,7 +2615,7 @@ def render(view_html: str, key: str):
 
 def investigate_view(v, judged, cities, sel, in_panel=False, current_panel=(),
                      clinical=None, pango_parent=None, dates=None) -> str:
-    """"Investigate a variant" -> Check in data (2026-10-27): the lineage as
+    """Step 4 (Evidence), "Check in data" (2026-10-27): the lineage as
     one row of the tree — the same overview (status and weeks), cells and
     details, from process.variant_explorer.judge — with its details open."""
     pc = (judged or {}).get("per_city") or {}

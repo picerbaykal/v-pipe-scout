@@ -1,4 +1,4 @@
-"""CovvFit for the Abundance & Co-occurrence page (Release 1, step 3b).
+"""Covvfit for the Abundance & Co-occurrence page (Release 1, step 3b).
 
 Relative growth advantages of the panel variants, from the run's locations,
 panel and dates:
@@ -133,7 +133,7 @@ def error_lines(text: str, n: int = 3) -> List[str]:
 
 
 # A location's deconvolution without smoothing is kept this long (seconds) in
-# the cache, so re-running CovvFit with other settings or locations doesn't
+# the cache, so re-running Covvfit with other settings or locations doesn't
 # fetch it from LAPIS again (2026-10-09: ~40 s per location over 180 days).
 CACHE_SECONDS = 3600
 
@@ -152,7 +152,7 @@ def run_covvfit_lapis(locations: List[str], start_date: datetime, end_date: date
                       progress: Optional[Callable] = None,
                       deconvolve: Optional[Callable] = None,
                       cache=None) -> Dict:
-    """CovvFit on the run's locations, panel and dates. Returns
+    """Covvfit on the run's locations, panel and dates. Returns
     {figure_png, figure_pdf (base64), pairwise: [...], pairwise_csv,
     predictions_csv, n_rows, locations, variants, date_min, date_max, horizon,
     skipped: {location: reason}}.

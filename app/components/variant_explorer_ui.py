@@ -120,7 +120,7 @@ def _check_section(variant, panel, cities, start_date, end_date, celery_app, key
                     "check_start_date": d_check})
                 tasks[c] = t.id
             st.session_state[k] = {"sig": sig, "tasks": tasks, "raw": {}, "err": {}}
-            # a deep scan still running: these wait in the queue behind it
+            # a lineage search still running: these wait in the queue behind it
             st.rerun()
         return
 

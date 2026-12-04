@@ -7,11 +7,11 @@ lineage at 0.1 % adds a near-duplicate signature to the deconvolution and
 makes the other shares less stable, without telling anything.
 
 Checked against the cooc cells on 18 Sep – 18 Oct 2026 (6 cities, panel + 8
-found lineages): Spearman 0.76 in the well-covered cities; lineages with coocs
+found lineages): Spearman 0.76 in the well-covered cities; lineages with co-occurrences
 on 1 sample per city sat at 0.1–0.3 % (SW.2.1, TM.1), the noise floor set by
 lineages not there (LP.8, XEC, BA.3.2) was up to ~0.8 %; TA.1, PJ.2.1, ST.1
 reached 8–43 %. Thin cities (fewer than check.thin_well_min well-covered
-samples) gave shares without coocs (ST.1 Chur 12.7 %) and are left out.
+samples) gave shares without co-occurrences (ST.1 Chur 12.7 %) and are left out.
 
 Pure logic: no Streamlit, no IO.
 """

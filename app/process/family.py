@@ -109,9 +109,9 @@ def family_rows(findings: dict, scan_res_all: dict, cr_all: dict,
          not a lineage below it
 
     own: as panel_verdicts, so the panel's answers here are the table's.
-    exclude: found lineages folded under the tree (no coocs of their own,
+    exclude: found lineages folded under the tree (no co-occurrences of their own,
     2026-10-27): never covered, and never cover a lineage above them
-    (XFG.6.3.3 was "Covered by SW.2.1" while SW.2.1 had coocs on 1 sample
+    (XFG.6.3.3 was "Covered by SW.2.1" while SW.2.1 had co-occurrences on 1 sample
     with 4 of 5 mutations missing).
 
     on the samples the ★ check uses (the well-covered ones when the city has

@@ -46,7 +46,7 @@ app = Celery(
 )
 
 # How many tasks run at once (2026-10-27): without a setting Celery starts one
-# process per CPU (2 here), so the deep scan's 6 cities ran as 3 rounds of 2.
+# process per CPU (2 here), so the lineage search's 6 cities ran as 3 rounds of 2.
 # The scan waits on LAPIS ~70 % of the time, so more processes than CPUs is
 # fine. A --concurrency on the worker command line still wins over this.
 # prefetch 1: a process takes the next task only when it is free, so long
@@ -421,7 +421,7 @@ def _designation_dates() -> dict:
 
 def _data_positions_cached(location, d0, d1, share, cov):
     """cooc.data_positions, shared between tasks for an hour (every city's
-    deep scan needs every location's data for the hotspot positions)."""
+    lineage search needs every location's data for the hotspot positions)."""
     from cooc import data_positions
     key = f"cooc:datapos:{location}:{d0.date()}:{d1.date()}:{share}:{cov}"
     try:
@@ -600,7 +600,7 @@ def run_cooc_deep_scan_lapis(self, location: str, start_date: str, end_date: str
 
 
 def _retry_job(key, location, dc, d0, d1, nodes, variants, _p):
-    """Run one of the deep scan's three parallel reads again (2026-11-05).
+    """Run one of the lineage search's three parallel reads again (2026-11-05).
     Same arguments as the first attempt, one at a time."""
     from cooc import lineages_check
     if key == "findings_check":
@@ -615,10 +615,10 @@ def _retry_job(key, location, dc, d0, d1, nodes, variants, _p):
 @app.task(bind=True)
 def run_covvfit_lapis(self, locations: list, start_date: str, end_date: str,
                       variants: list, horizon: int = 60, colors: dict = None):
-    """CovvFit (2026-10-08): relative growth advantages of the panel variants,
+    """Covvfit (2026-10-08): relative growth advantages of the panel variants,
     from the run's locations, panel and dates (covvfit_runner): LolliPop per
     location without smoothing, then `covvfit infer`. Started from the page's
-    "Run CovvFit" once the deconvolution is done; colors = the page's
+    "Run Covvfit" once the deconvolution is done; colors = the page's
     variant colours, so both figures match."""
     from datetime import datetime
     from covvfit_runner import run_covvfit_lapis as _run
@@ -638,7 +638,7 @@ def run_covvfit_lapis(self, locations: list, start_date: str, end_date: str,
 def run_cooc_lineages_check_lapis(self, location: str, start_date: str, end_date: str,
                                   variants: list, panel: list):
     """Phase 3, cross-check (2026-10-02): the ★ marker check for lineages the
-    deep scan named in OTHER cities (cooc.lineages_check). Returns {dates,
+    lineage search named in OTHER cities (cooc.lineages_check). Returns {dates,
     per_variant: {v: {markers, per_date}}}."""
     import sys
     from datetime import datetime
@@ -660,9 +660,9 @@ def run_cooc_lineages_check_lapis(self, location: str, start_date: str, end_date
 @app.task(bind=True)
 def run_cooc_variant_check_lapis(self, location: str, start_date: str, end_date: str,
                                  variant: str, panel: list, check_start_date: str = None):
-    """"Investigate a variant" -> "Check in data": read counts at one lineage's
+    """Step 4 (Evidence), "Check in data": read counts at one lineage's
     ★ markers in one city (cooc.variant_check). check_start_date (2026-10-27):
-    read from there when earlier, like the deep scan's findings check, so the
+    read from there when earlier, like the lineage search's findings check, so the
     page can judge the weeks; the page cuts the cells back to the chosen dates."""
     import sys
     from datetime import datetime

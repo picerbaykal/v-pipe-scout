@@ -15,7 +15,7 @@ NOVEL_PREFIX = "novel · "
 
 
 def _scan_index(scanner_results):
-    """From the deep scan, per city: {node: blocks}, {node: counted days};
+    """From the lineage search, per city: {node: blocks}, {node: counted days};
     the found nodes by reads; the recurring novel patterns."""
     try:
         from process.scanner import EVIDENCE_MIN_DAYS as min_days

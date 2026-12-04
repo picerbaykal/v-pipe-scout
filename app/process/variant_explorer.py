@@ -384,7 +384,7 @@ def check_in_data(markers: List[str], per_date: Dict[str, Dict[str, list]],
         state = "present"
     # pairs_checked (2026-10-27): pair counts were looked for; "pairs" None
     # then means no reads at any pair of its own mutations (or it has none),
-    # and the city can't be judged with coocs (process.national.city_seen)
+    # and the city can't be judged with co-occurrences (process.national.city_seen)
     return {"state": state, "state_markers": state_markers, "pairs": pev, "pairs_checked": True,
             "n_present": res["n_present"],
             "n_measured": res["n_measured"],
@@ -469,7 +469,7 @@ def _marker_detail(markers, per_date, res, c) -> List[Dict]:
 
 def judge(raw: Dict[str, dict], d0: str, d1: str, check_d0: Optional[str] = None) -> Dict:
     """One lineage in every city, with the tree's rules (2026-10-27): what
-    "Investigate a variant" shows, so it says what the tree says.
+    step 4 (Evidence) shows, so it says what the tree says.
 
     raw: {city: {markers, per_date, dates, quality, own}} — a lineages_check
       result per city (process.variant_explorer.check_in_data's inputs), read

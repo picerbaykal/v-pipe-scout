@@ -45,7 +45,7 @@ def national(per_city: Dict[str, dict], present_freq: Optional[float] = None,
     """The pooled answer for the chosen dates and one per week, or None
     without samples. present_freq: the "seen" share (default check.present_freq).
     only: {city: {ISO date}} — pool only these samples (other cities left out;
-    grade(), 2026-10-27: the samples where its coocs were seen).
+    grade(), 2026-10-27: the samples where its co-occurrences were seen).
 
     Returns {answer: check_verdicts(...) for all samples, n_cities,
              weeks: [{start (Monday, ISO), answer, n_samples, n_well,
@@ -93,7 +93,7 @@ def national(per_city: Dict[str, dict], present_freq: Optional[float] = None,
 
 def city_seen(d: Optional[dict]) -> bool:
     """Does this city count as seen (2026-10-26)? With pair counts, only when a
-    sample had its own coocs (process.cooc.pair_evidence: the solid green
+    sample had its own co-occurrences (process.cooc.pair_evidence: the solid green
     cell); single mutations alone (light green) don't count. Without pair
     counts (older results), the marker vote as before. Pair counts looked for
     but none read (no pair of its own mutations, or no reads at them;
@@ -117,7 +117,7 @@ def _pair_weeks(per_city: Dict[str, dict]) -> Optional[set]:
 
 
 def counted_samples(per_city: Dict[str, dict]) -> Optional[Dict[str, set]]:
-    """{city: {ISO dates}} of the samples where its own coocs were seen
+    """{city: {ISO dates}} of the samples where its own co-occurrences were seen
     (process.cooc.pair_evidence "positive"); None when no city has pair
     counts (results before 2026-10-26) or none was seen."""
     pcs = {c: (d or {}).get("pairs") or {} for c, d in (per_city or {}).items()}
@@ -132,13 +132,13 @@ def grade(per_city: Dict[str, dict], cfg: Optional[dict] = None) -> Optional[dic
     """How sure a found lineage is, from all cities pooled (2026-10-23).
 
     per_city: {city: check_in_data result}. Returns None without samples, else
-      cities       cities seen (city_seen: their own coocs, or the marker vote
+      cities       cities seen (city_seen: their own co-occurrences, or the marker vote
                    for results without pair counts), with at least
                    check.thin_well_min well-covered samples (2026-10-26)
       cities_thin  cities whose check says seen on thinner samples (shown,
                    not counted)
       pooled_seen  all cities pooled say seen at check.confirm_pooled_freq (5 %);
-                   with pair counts, pooled over the samples where its coocs
+                   with pair counts, pooled over the samples where its co-occurrences
                    were seen (n_counted, counted: {city: dates}; 2026-10-27)
       weeks, n_weeks  weeks with a well-covered sample that counted (pair
                    counts), else weeks of the all-cities line that say seen; of
@@ -170,9 +170,9 @@ def grade(per_city: Dict[str, dict], cfg: Optional[dict] = None) -> Optional[dic
     conf = national(per_city, c["confirm_pooled_freq"])
     if not conf:
         return None
-    # its mutations judged on the samples where its coocs were seen
+    # its mutations judged on the samples where its co-occurrences were seen
     # (2026-10-27): pooled over every sample of every city, a rare lineage's
-    # shares are diluted by the samples without it (PJ.2.1, Sep-Oct: coocs on 6
+    # shares are diluted by the samples without it (PJ.2.1, Sep-Oct: co-occurrences on 6
     # of 48 samples, "4 of 18 absent" on all 48)
     only = counted_samples(per_city)
     own_conf = national(per_city, c["confirm_pooled_freq"], only=only) if only else None
@@ -330,7 +330,7 @@ def weekly(raw: Dict[str, dict], d0: str, d1: str, cfg: Optional[dict] = None) -
 
     raw: {city: {markers, per_date, dates, quality, own}} over d0..d1, the
     inputs of process.variant_explorer.check_in_data. A city has seen the
-    lineage in a week when a well-covered sample of that week shows its coocs
+    lineage in a week when a well-covered sample of that week shows its co-occurrences
     (process.cooc.pair_evidence "positive_well").
 
     Weeks run Monday to Sunday, from the first to the last week that has a
@@ -348,8 +348,8 @@ def weekly(raw: Dict[str, dict], d0: str, d1: str, cfg: Optional[dict] = None) -
       none       not seen in those weeks
 
     Returns {weeks: [{start, end, seen: cities that week, thin: cities with
-    its coocs on thin samples only, single: cities with single mutations and
-    no coocs (both shown, never counted), n_pos, n_samples, partial, status,
+    its co-occurrences on thin samples only, single: cities with single mutations and
+    no co-occurrences (both shown, never counted), n_pos, n_samples, partial, status,
     grade: {cities}}], in_a_row, need, ready, short,
     calendar: True, span, n_cities, recent, last_seen}
       in_a_row   weeks seen in a row, counted back from the newest
@@ -357,7 +357,7 @@ def weekly(raw: Dict[str, dict], d0: str, d1: str, cfg: Optional[dict] = None) -
       short      fewer than `span` weeks have samples: the verdict cannot be
                  judged
       recent     seen in one of the last `recent` weeks
-      last_seen  date of the last well-covered sample with its coocs
+      last_seen  date of the last well-covered sample with its co-occurrences
     Results without pair counts (before 2026-10-26) keep _weekly_windows."""
     from process.cooc import _check_cfg
     from process.variant_explorer import check_in_data
@@ -450,7 +450,7 @@ def row_status(wk: Optional[dict]) -> Optional[dict]:
       earlier   seen before the last 4 weeks, or never
 
     Returns {kind, in_a_row, need, last_confirmed, last_found} or None
-    without weeks; last_found is the date of the last sample with its coocs."""
+    without weeks; last_found is the date of the last sample with its co-occurrences."""
     if not (wk or {}).get("calendar"):
         return _row_status_windows(wk)
     weeks = wk.get("weeks") or []
@@ -473,7 +473,7 @@ def check_start(d0: str, d1: str, cfg: Optional[dict] = None) -> str:
     """Start of the dates the found lineages' check reads (2026-10-27): the
     chosen start, or check.weekly_days before the end if that is earlier, so
     + Add (3 weekly windows of 28 days) can be judged on "last month". Only
-    the cheap check reads further back; the deep scan keeps the chosen dates."""
+    the cheap check reads further back; the lineage search keeps the chosen dates."""
     from process.cooc import _check_cfg
     c = _check_cfg(cfg)
     a = date.fromisoformat(str(d0)[:10])

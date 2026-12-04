@@ -13,7 +13,7 @@ categories, with empty/low-read dates dropped.
   noise      : the rest of the gap — too broad to name, novel
                combinations, errors ("unexplained, not attributed")  → grey
 
-2026-10-06: no "novel" band any more. Since the deep scan (2026-10-02) novel
+2026-10-06: no "novel" band any more. Since the lineage search (2026-10-02) novel
 patterns sit almost always at positions found in the data, which this graph's
 reads (phase 1, listed positions) never cover, so the band stayed empty while
 the legend promised it. Novel patterns are listed in the Variants table.
@@ -109,7 +109,7 @@ def compute_completeness_composition(cooc_result: dict,
     ups = cooc_result.get("unexplained_patterns", [])
     scanner_result = scanner_result or {}
 
-    # The scanner may have read more positions than this graph (the deep scan
+    # The scanner may have read more positions than this graph (the lineage search
     # adds positions where the data shows a mutation). Compare only on positions
     # this graph's reads could show: a finding's group restricted to them.
     seen = set()

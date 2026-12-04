@@ -1,9 +1,9 @@
 """Candidates: the lineages outside the panel that need a decision (2026-11-20).
 
 A short list above the tree, built from the tree's own found rows (the page's
-`_findings`): one line per lineage the deep scan found with evidence of its
-own, with the pooled grade the tree shows (process.national.grade: confirmed /
-early) and where and when it was seen. The tree stays the full picture; this
+`_findings`): one line per lineage the lineage search found with evidence of its
+own, with the pooled grade the tree shows (process.national.grade), worded
+with the tree's status words (Add, Watch), and where and when it was seen. The tree stays the full picture; this
 answers "what do I need to look at?" first.
 
 Pure: no Streamlit, no LAPIS, nothing recomputed.

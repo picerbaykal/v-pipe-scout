@@ -13,20 +13,20 @@ lineage picked, what the page knows about it, in the order of an assessment
                          another mutation of the lineage (process/
                          primer_sites.py), with a sketch
   3 · The evidence       one fold per city, titled with the cell's own words
-                         ("its pairs in 7 of 8 samples · counted 0"): its
+                         ("its co-occurrences in 7 of 8 samples · counted 0"): its
                          samples against its amplicons, and what the rule
                          made of each sample (process/assess_evidence.py);
                          its markers in the same layout; the reads of one
                          region, folded
   4 · Decide             add it to the panel, offered as in the tree: confirmed
-                         on the last 4 weeks and seen 3 weeks in a row
+                         on the last 4 weeks and seen in each of the last 3 weeks
 
 Until then these were two tabs with a picker each, "Investigate a variant"
 (components/variant_explorer_ui.py: 1 and 2) and "Signal over time"
 (components/signal_over_time_ui.py: 3), under "Look-up". Their pieces are used
 here unchanged, so every answer is the one those tabs gave.
 
-The picker lists the deep scan's lineages first (most reads first), then the
+The picker lists the lineage search's lineages first (most reads first), then the
 panel, the run's recurring unassigned patterns, then every Pango lineage. A
 click on a lineage's name in the tree (step 3) opens it here: the page puts
 the name in st.session_state[f"{key_prefix}_pick"].
@@ -122,7 +122,7 @@ def by_amplicon(blocks, inserts):
 def split_blocks(blocks, pairs=None, member=""):
     """(regions to show, regions held back) for the heatmaps (2026-11-20).
 
-    The deep scan hands over one block per sublineage it saw, so the same
+    The lineage search hands over one block per sublineage it saw, so the same
     region comes many times and most hold no mutation of the lineage's own
     (PJ.2.1, Lugano: 23 regions, 14 of them 22,775-23,075 "shared only").
     Shown: the regions the assessment rests on, which are
