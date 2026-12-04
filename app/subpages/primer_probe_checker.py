@@ -959,7 +959,7 @@ def build_summary_html(position_data, found, time_series, dominant_letters):
 
 def app():
 
-    st.title("🔬 Primer & Probe Checker")
+    st.title("🧬 Primer & Probe Checker")
     st.markdown(
         """
         Upload primer/probe sequences.
