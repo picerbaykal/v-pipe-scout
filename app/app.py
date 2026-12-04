@@ -51,8 +51,7 @@ if __name__ == "__main__":
     PAGE_CONFIGS = [
         {"app": load_page("index", "Home"), "title": "Home", "icon": "🏠", "default": True, "url_path": None},
         {"app": load_page("signature_explorer", "Variant Signature Explorer"), "title": "Variant Signature Explorer", "icon": "🔍", "url_path": "signature-explorer"},
-        {"app": load_page("abundance", "Variant Abundances"), "title": "Variant Abundances", "icon": "🧩", "url_path": "abundance"},
-        {"app": load_page("abundance_cooc", "Abundance & Co-occurrence"), "title": "Abundance & Co-occurrence", "icon": "🧬", "url_path": "abundance-cooc"},
+        {"app": load_page("abundance_cooc", "Abundance & Co-occurrence"), "title": "Abundance & Co-occurrence", "icon": "📈", "url_path": "abundance-cooc"},
         {"app": load_page("coocurrences", "Co-occurrence"), "title": "Co-occurrence", "icon": "🔗", "url_path": "cooccurrence"},
         {"app": load_page("primer_probe_checker", "Primer & Probe Checker"), "title": "Primer & Probe Checker", "icon": "🔬",
          "url_path": "primer-probe-checker"},
