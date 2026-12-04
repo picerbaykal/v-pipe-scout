@@ -457,7 +457,7 @@ def run_cooc_deep_scan_lapis(self, location: str, start_date: str, end_date: str
     import sys
     from datetime import datetime
     sys.path.insert(0, "/app_shared")
-    from cooc import run_cooc_panel_completeness, data_positions
+    from cooc import run_cooc_panel_completeness
     from utils.config import get_cooc_setting
     from process.cooc import _check_cfg
 
@@ -712,12 +712,10 @@ def run_cooc_scanner_lapis(self, location: str, start_date: str, end_date: str,
             result — lets the scanner tell, for a finding seen on one day only,
             whether later samples covered its positions
     """
-    import sys, re
+    import sys
     import pandas as pd
     sys.path.insert(0, "/app_shared")
 
-    from api.pango_loader import PangoLoader, get_pango_summary_path
-    from api.signatures import get_variant_list
     from process.scanner import scan_unexplained_patterns
 
     task_id = self.request.id
@@ -728,11 +726,6 @@ def run_cooc_scanner_lapis(self, location: str, start_date: str, end_date: str,
             "current": 1, "total": 3,
             "status": f"Loading signatures for scanner..."
         }), ex=3600)
-
-        # cowwid surveillance variant names — sigs come from pango_summary.json
-        # (single source of truth). yaml sigs are partial and inconsistent
-        # with the pango centroid sigs used everywhere else.
-        cowwid_names = {v.name for v in get_variant_list().variants}
 
         redis_client.set(progress_key, json.dumps({
             "current": 2, "total": 3,

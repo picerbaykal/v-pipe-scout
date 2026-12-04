@@ -43,7 +43,6 @@ import logging
 import re
 import sys
 from datetime import datetime
-from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 import pandas as pd
@@ -54,8 +53,6 @@ from api.pango_loader import PangoLoader, get_pango_summary_path
 from api.wiseloculus import WiseLoculusLapis
 from process.amplicons import (
     build_amp_dict_from_variants,
-    group_positions_by_amplicon,
-    load_amplicons,
 )
 from process.cooc import (annotate_cooc_dataframe, panel_completeness_by_date,
                           specific_markers, accumulate_check_stats,
