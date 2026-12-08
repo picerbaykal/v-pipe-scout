@@ -4,7 +4,7 @@ import logging
 import aiohttp
 import asyncio
 import re
-from typing import Optional, List, Tuple, Any
+from typing import Optional, List, Tuple, Any, Dict
 from datetime import datetime, timedelta
 
 import pandas as pd
@@ -29,8 +29,8 @@ FALLBACK_START_DATE, FALLBACK_END_DATE = get_fallback_date_range()
 
 # Connection pool limits to prevent "too many open files" errors
 # These limits control the maximum number of concurrent HTTP connections
-MAX_CONCURRENT_CONNECTIONS = 50  # Total connections per session
-MAX_CONNECTIONS_PER_HOST = 30    # Connections per host
+MAX_CONCURRENT_CONNECTIONS = 100  # Total connections per session
+MAX_CONNECTIONS_PER_HOST = 50    # Connections per host
 
 class WiseLoculusLapis(Lapis):
     """Wise-Loculus Instance API"""
@@ -48,7 +48,14 @@ class WiseLoculusLapis(Lapis):
             APIError with user-friendly message
         """
         error_msg = str(error)
-        
+
+        # a timeout has no text of its own (2026-12-03): "Connection error
+        # fetching sampling dates: " ended in nothing and named no cause
+        if isinstance(error, (asyncio.TimeoutError, TimeoutError)):
+            return APIError(
+                "The data server did not answer in time"
+                + (f" ({context})" if context else "") + ". It may be busy.",
+                details=error_msg or "timeout")
         if "too many open files" in error_msg.lower():
             return APIError(
                 f"Too many concurrent connections to the API server. This can happen when querying many locations or a long date range. Try reducing the date range or querying fewer locations at once",
@@ -103,7 +110,7 @@ class WiseLoculusLapis(Lapis):
         pattern = r'(!\s*)?\b([A-Za-z0-9]+:)?(?:[A-Z])?(\d+)[A-Z\-\.](?!of)'
         
         def replace_match(match):
-            gene_prefix = match.group(2) or ""
+            gene_prefix = match.group(2) or "main:"
             position = match.group(3)
             return f"!{gene_prefix}{position}N"
             
@@ -170,7 +177,528 @@ class WiseLoculusLapis(Lapis):
         except Exception as e:
             logging.error(f"Error fetching mutations: {e}")
             return pd.DataFrame()
-    
+
+    @staticmethod
+    def _rows_to_tallymut(
+            rows: List[dict],
+            locationName: str,
+    ) -> pd.DataFrame:
+        """
+        Assemble fetched mutation rows into a tallymut-format DataFrame.
+
+        Args:
+            rows: List of dicts {date, pos, cov, var} from
+                _component_to_rows.
+            locationName: Location name — added as a column since
+                LolliPop expects it in the tallymut.
+
+        Returns:
+            pd.DataFrame with tallymut columns:
+                date | location | pos | base | cov | var | frac
+                + placeholder columns for schema compatibility:
+                sample | batch | reads | proto | location_code | gene
+        """
+        if not rows:
+            return pd.DataFrame()
+
+        df = pd.DataFrame(rows)
+        df["date"] = pd.to_datetime(df["date"])
+        df["location"] = locationName
+        df["frac"] = df["var"] / df["cov"]
+        df["base"] = df["pos"].str[-1]
+
+        # Placeholder columns required for LolliPop's DataPreprocesser
+        # schema — not used in deconvolution computation itself
+        df["sample"] = "lapis"
+        df["batch"] = "lapis"
+        df["reads"] = df["cov"]
+        df["proto"] = "lapis"
+        df["location_code"] = "0"
+        df["gene"] = "genome"
+
+        return df
+
+    # Dates per /component/nucleotideMutationsOverTime request: keeps each
+    # request well under the timeout for a full panel (~150 mutations).
+    _TALLYMUT_DATE_BLOCK = 30
+    # At most this many of those requests at once (2026-10-09). A full panel
+    # over 180 days takes LAPIS ~40 s per request; 5 at once came back as
+    # 504 (gateway timeout), so more in parallel makes it fail, not faster.
+    _TALLYMUT_PARALLEL = 2
+    # A request answered 502/503/504, or cut off by a timeout or a dropped
+    # connection, is tried again after these pauses (seconds).
+    _TALLYMUT_RETRY_WAITS = (5, 20)
+
+    @staticmethod
+    def _bare_mutation(mutation: str) -> str:
+        """'G22896T' or '22896T' -> '22896T' (position + new base, the form
+        the panel signatures use)."""
+        m = re.match(r"^[A-Z]?(\d+[A-Z\-\.])$", str(mutation).strip())
+        return m.group(1) if m else str(mutation).strip()
+
+    @staticmethod
+    def _panel_mutations(variants: List[str], pango_loader,
+                         cowwid_variants=None, informative_only: bool = False) -> List[str]:
+        """Every substitution of every panel variant ("22896T"), sorted by
+        position. Deletions are left out (LolliPop runs with
+        remove_deletions). Reconstructed nodes (e.g. BA.3.2) use their cowwid
+        signature, as the variant-membership columns do.
+
+        informative_only (2026-10-09): leave out the mutations EVERY panel
+        variant carries. LolliPop drops those rows anyway (general_preprocess
+        "remove uninformative mutations": membership sum 0 or all), so
+        fetching them only makes the LAPIS request bigger and slower."""
+        recon = getattr(pango_loader, "_reconstructed_signatures", None) or {}
+        per_variant = []
+        for v in variants:
+            if v in recon and cowwid_variants and v in cowwid_variants:
+                sig = cowwid_variants[v]
+            else:
+                sig = pango_loader.get_signature(v)
+            per_variant.append({str(m).strip() for m in (sig or ())
+                                if re.match(r"^\d+[ACGT]$", str(m).strip())})
+        muts = set().union(*per_variant) if per_variant else set()
+        if informative_only and len(per_variant) > 1:
+            muts -= set.intersection(*per_variant)
+        return sorted(muts, key=lambda m: (int(re.match(r"^(\d+)", m).group(1)), m))
+
+    @staticmethod
+    def _component_to_rows(api_data: dict, requested: List[str]) -> List[dict]:
+        """Rows {date, pos, cov, var} from one /component/
+        nucleotideMutationsOverTime answer.
+
+        Every requested mutation has a cell on every date: count 0 with
+        coverage > 0 is a real 0 % (the mutation is absent) and is KEPT —
+        it is the evidence against a panel variant that /sample/
+        nucleotideMutations never returned. Coverage 0 (not sequenced that
+        day) is left out; LolliPop would drop it anyway (frac undefined)."""
+        content = (api_data or {}).get("data", {}) or {}
+        names = content.get("mutations", []) or []
+        ranges = content.get("dateRanges", []) or []
+        grid = content.get("data", []) or []
+        wanted = {WiseLoculusLapis._bare_mutation(m) for m in requested}
+        rows = []
+        for i, name in enumerate(names):
+            key = WiseLoculusLapis._bare_mutation(name)
+            if key not in wanted or i >= len(grid):
+                continue
+            for j, dr in enumerate(ranges):
+                if j >= len(grid[i]):
+                    break
+                cell = grid[i][j] or {}
+                cov = int(cell.get("coverage", 0) or 0)
+                if cov <= 0:
+                    continue
+                rows.append({
+                    "date": str(dr.get("dateFrom", ""))[:10],
+                    "pos": key,
+                    "cov": cov,
+                    "var": int(cell.get("count", 0) or 0),
+                })
+        return rows
+
+    async def _fetch_tallymut_block(
+            self,
+            session: aiohttp.ClientSession,
+            locationName: str,
+            mutations: List[str],
+            dates: List[str],
+    ) -> dict:
+        """One /component/nucleotideMutationsOverTime request: count and
+        coverage of `mutations` on each of `dates` (one date range per
+        sampling date). Raises APIError on any failure."""
+        payload = {
+            "filters": {"locationName": locationName},
+            "includeMutations": mutations,
+            "dateRanges": [{"dateFrom": d, "dateTo": d} for d in dates],
+            "dateField": "samplingDate",
+        }
+        try:
+            async with session.post(
+                    f"{self.server_ip}/component/nucleotideMutationsOverTime",
+                    headers={"accept": "application/json",
+                             "Content-Type": "application/json"},
+                    json=payload,
+            ) as response:
+                if response.status != 200:
+                    error_text = await response.text()
+                    raise APIError(
+                        f"nucleotideMutationsOverTime failed for {locationName} "
+                        f"{dates[0]}…{dates[-1]}: status {response.status}",
+                        status_code=response.status,
+                        details=error_text,
+                        payload=payload,
+                    )
+                return await response.json()
+        except APIError:
+            raise
+        except Exception as e:
+            raise self._handle_connection_error(
+                e, f"fetching mutation counts for {locationName} {dates[0]}…{dates[-1]}")
+
+    async def _fetch_tallymut_block_retry(self, session, locationName, mutations, dates,
+                                          gate: "asyncio.Semaphore") -> dict:
+        """_fetch_tallymut_block, at most _TALLYMUT_PARALLEL at once (gate),
+        tried again after a gateway error (502/503/504), a timeout or a
+        dropped connection. Any other error, or the last failure, is raised."""
+        waits = list(self._TALLYMUT_RETRY_WAITS)
+        while True:
+            try:
+                async with gate:
+                    return await self._fetch_tallymut_block(session, locationName,
+                                                            mutations, dates)
+            except Exception as e:
+                status = getattr(e, "status_code", None)
+                transient = (status in (502, 503, 504)
+                             or any(f"status {c}" in str(e) for c in (502, 503, 504))
+                             or isinstance(
+                    e, (asyncio.TimeoutError, aiohttp.ClientConnectionError))
+                    or "timeout" in str(e).lower())
+                if not transient or not waits:
+                    raise
+                wait = waits.pop(0)
+                logging.warning(f"get_tallymut: {locationName} {dates[0]}…{dates[-1]} "
+                                f"failed ({e}); trying again in {wait} s")
+                await asyncio.sleep(wait)
+
+    async def get_tallymut(
+            self,
+            locationName: str,
+            date_range: Tuple[datetime, datetime],
+            variants: List[str],
+            pango_loader,
+            cowwid_variants=None, #fallback for reconstructed nodes
+            reference_positions: set = None,
+    ) -> pd.DataFrame:
+        """
+        Build a tallymut-compatible DataFrame from LAPIS mutation counts,
+        for LolliPop deconvolution input.
+
+        2026-10-08: asks /component/nucleotideMutationsOverTime for the count
+        and coverage of every panel mutation, by name, on every sampling date
+        (the query of the original abundance page). A mutation the reads don't
+        carry comes back as count 0 with its coverage — kept, because it is the
+        only evidence against a panel variant. Before, /sample/
+        nucleotideMutations with minProportion 0.01 returned only mutations
+        seen at >= 1 %, so absent mutations never reached LolliPop and a
+        missing panel variant was hidden (Lugano Jan–Apr 2026: KP.2 at 60–80 %
+        while the panel lacked XFG and BA.3.2).
+
+        Args:
+            locationName: Location name e.g. "Lugano (TI)"
+            date_range: Tuple of (start_date, end_date)
+            variants: List of pango lineage names selected for the panel.
+                Their signatures define which mutations are fetched.
+            pango_loader: PangoLoader instance — used to get each
+                variant's signature mutations.
+            cowwid_variants: cowwid signatures, used for reconstructed nodes.
+            reference_positions: no longer used — rows for mutations no panel
+                variant carries are dropped by LolliPop (all-zero membership).
+
+        Returns:
+            pd.DataFrame in tallymut format, ready for LolliPop.
+            Empty DataFrame if there are no sampling dates or no mutations.
+
+        Raises:
+            APIError: if any LAPIS request fails — a failed request is never
+            turned into missing rows.
+        """
+        if reference_positions:
+            logging.info("get_tallymut: reference_positions is no longer used")
+
+        mutations = self._panel_mutations(variants, pango_loader, cowwid_variants,
+                                          informative_only=True)
+        n_shared = len(self._panel_mutations(variants, pango_loader, cowwid_variants)) - len(mutations)
+        if not mutations:
+            logging.warning(
+                f"No mutations found for variants {variants} — "
+                "check pango_loader has valid signatures."
+            )
+            return pd.DataFrame()
+
+        dates = await self._get_sampling_dates(locationName, date_range)
+        if not dates:
+            logging.warning(
+                f"No sampling dates found for {locationName} "
+                f"{date_range[0].strftime('%Y-%m-%d')} → "
+                f"{date_range[1].strftime('%Y-%m-%d')}"
+            )
+            return pd.DataFrame()
+
+        n = self._TALLYMUT_DATE_BLOCK
+        blocks = [dates[i:i + n] for i in range(0, len(dates), n)]
+        logging.info(
+            f"Fetching tallymut: {locationName} {dates[0]} → {dates[-1]} | "
+            f"{len(variants)} variants | {len(mutations)} mutations "
+            f"(+{n_shared} carried by every panel variant, not fetched) | "
+            f"{len(dates)} sampling dates in {len(blocks)} request(s)"
+        )
+
+        connector = aiohttp.TCPConnector(
+            limit=MAX_CONCURRENT_CONNECTIONS,
+            limit_per_host=MAX_CONNECTIONS_PER_HOST
+        )
+        timeout = aiohttp.ClientTimeout(total=120)
+        gate = asyncio.Semaphore(self._TALLYMUT_PARALLEL)
+        async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+            results = await asyncio.gather(
+                *[self._fetch_tallymut_block_retry(session, locationName, mutations, b, gate)
+                  for b in blocks],
+                return_exceptions=True,
+            )
+
+        errors = [r for r in results if isinstance(r, Exception)]
+        if errors:
+            raise APIError(
+                f"Mutation counts failed for {len(errors)}/{len(blocks)} request(s) "
+                f"in {locationName}: {errors[0]}",
+                details=str(errors[0]),
+            )
+
+        rows: List[dict] = []
+        returned: set = set()
+        for res in results:
+            rows.extend(self._component_to_rows(res, mutations))
+            returned |= {self._bare_mutation(m)
+                         for m in ((res or {}).get("data", {}) or {}).get("mutations", []) or []}
+        missing = sorted(set(mutations) - returned,
+                         key=lambda m: int(re.match(r"^(\d+)", m).group(1)))
+        if missing:
+            logging.warning(
+                f"get_tallymut: {len(missing)} of {len(mutations)} requested mutations "
+                f"not in the LAPIS answer (format?): {missing[:10]}"
+            )
+
+        df = self._rows_to_tallymut(rows, locationName)
+
+        n_zero = int((df["var"] == 0).sum()) if not df.empty else 0
+        logging.info(
+            f"Built tallymut: {len(df)} rows ({n_zero} with count 0), "
+            f"{df['pos'].nunique() if not df.empty else 0} mutations, "
+            f"{df['date'].nunique() if not df.empty else 0} dates"
+        )
+        return df
+
+    # ── Co-occurrence fetching ─────────────────────────────────────────────
+
+    async def _fetch_cooccurrence_for_date(
+            self,
+            session: aiohttp.ClientSession,
+            locationName: str,
+            date_str: str,
+            positions: List[int],
+    ) -> List[dict]:
+        """
+        Fetch read-level co-occurrence at target positions for a single date.
+
+        Positions should be pre-batched to fit within read length (via
+        split_positions_by_distance) — otherwise combinations will be
+        dominated by rows with N at some position.
+
+        Args:
+            session: Shared aiohttp session for connection pooling.
+            locationName: e.g. "Lugano (TI)"
+            date_str: ISO date string, e.g. "2025-11-09"
+            positions: List of positions to query together (typically 2-10,
+                       all within max_position_distance_bp).
+
+        Returns:
+            List of dicts, one per unique base combination:
+                {"date": date_str, "[241]": "T", "[297]": "G", "count": 15000}
+        """
+        # One day, asked for on `samplingDate` (2026-11-24). From 2026-08-26 this
+        # filtered and grouped on the string field `date`, because the same
+        # query on `samplingDate` took 16-18 s then; `date` is being removed
+        # from LAPIS. Timed again (worker/diag_dates.py, Zürich, 10 positions):
+        # 0.07 s either way, the same reads. The day is not asked back as a
+        # field: one day is requested, and the rows below carry `date_str`.
+        fields = [f"[{p}]" for p in positions]
+        params = {
+            "locationName": locationName,
+            "samplingDateFrom": date_str,
+            "samplingDateTo": date_str,
+            "fields": ",".join(fields),
+        }
+        try:
+            async with session.get(
+                    f"{self.server_ip}/sample/aggregated",
+                    params=params,
+                    headers={"accept": "application/json"},
+            ) as response:
+                if response.status != 200:
+                    error_text = await response.text()
+                    raise APIError(
+                        f"cooccurrence failed for {date_str} @ positions={positions}: "
+                        f"status {response.status}",
+                        status_code=response.status,
+                        details=error_text,
+                        payload=params,
+                    )
+                data = await response.json()
+        except APIError:
+            raise
+        except Exception as e:
+            raise APIError(
+                f"Error fetching cooccurrence for {date_str}: {e}",
+                details=str(e),
+            )
+
+        rows = []
+        for entry in data.get("data", []):
+            row = {"date": date_str, "count": int(entry.get("count", 0))}
+            for p in positions:
+                row[f"[{p}]"] = entry.get(f"[{p}]", "N")
+            rows.append(row)
+        return rows
+
+    async def get_cooccurrence(
+            self,
+            locationName: str,
+            date_range: Tuple[datetime, datetime],
+            positions: List[int],
+            dates: Optional[List[str]] = None,
+    ) -> pd.DataFrame:
+        """
+        Fetch read-level co-occurrence at target positions across all sampling
+        dates in the given range.
+
+        Runs one LAPIS query per sampling date, concurrently. Assumes positions
+        have already been batched to fit within read length — call
+        split_positions_by_distance first, then call this once per batch.
+
+        Args:
+            locationName: Location name (e.g. "Lugano (TI)")
+            date_range: (start, end) datetime tuple.
+            positions: List of positions in this batch (2-10 recommended,
+                       all within max_position_distance_bp).
+
+        Returns:
+            DataFrame with columns: date, count, [pos1], [pos2], ...
+            One row per (date, unique base combination).
+        """
+        if dates is None:
+            dates = await self._get_sampling_dates(locationName, date_range)
+        if not dates:
+            logging.warning(
+                f"No sampling dates for {locationName} "
+                f"{date_range[0].date()} → {date_range[1].date()}"
+            )
+            return pd.DataFrame()
+
+        connector = aiohttp.TCPConnector(
+            limit=MAX_CONCURRENT_CONNECTIONS,
+            limit_per_host=MAX_CONNECTIONS_PER_HOST,
+        )
+        timeout = aiohttp.ClientTimeout(total=120)
+
+        async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+            tasks = [
+                self._fetch_cooccurrence_for_date(session, locationName, d, positions)
+                for d in dates
+            ]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        all_rows: List[dict] = []
+        failed = []
+        for d, res in zip(dates, results):
+            if isinstance(res, Exception):
+                logging.error(f"cooccurrence fetch failed for {d}: {res}")
+                failed.append(d)
+                continue
+            all_rows.extend(res)
+
+        if failed:
+            logging.warning(
+                f"cooccurrence failed for {len(failed)}/{len(dates)} dates: {failed[:5]}..."
+            )
+
+        logging.info(
+            f"Fetched cooccurrence: {len(all_rows)} rows across "
+            f"{len(dates) - len(failed)}/{len(dates)} dates | "
+            f"{locationName} | positions={positions}"
+        )
+        return pd.DataFrame(all_rows)
+
+    async def get_queries_over_time(
+            self,
+            locationName: str,
+            date_range: Tuple[datetime, datetime],
+            queries: List[Dict[str, str]],
+            date_granularity: str = "week",
+    ) -> dict:
+        """
+        Fetch mutation frequencies over time using the queriesOverTime endpoint.
+
+        Args:
+            locationName: Location filter e.g. "Lugano (TI)"
+            date_range: (start, end) datetime tuple
+            queries: List of dicts with keys:
+                - countQuery: advanced query string e.g. "main:23018T"
+                - coverageQuery: denominator query e.g. "!main:23018N"
+                - displayLabel: label for the result (optional)
+            date_granularity: "day", "week", or "month"
+
+        Returns:
+            Raw response dict with keys:
+                queries: list of display labels
+                dateRanges: list of {dateFrom, dateTo}
+                data: list[query_index][date_range_index] = {count, coverage}
+        """
+        start, end = date_range
+
+        # build weekly date ranges from start to end
+        date_ranges = []
+        if date_granularity == "week":
+            current = start
+            while current <= end:
+                week_end = min(current + timedelta(days=6), end)
+                date_ranges.append({
+                    "dateFrom": current.strftime("%Y-%m-%d"),
+                    "dateTo": week_end.strftime("%Y-%m-%d"),
+                })
+                current = week_end + timedelta(days=1)
+        elif date_granularity == "month":
+            from calendar import monthrange
+            current = start.replace(day=1)
+            while current <= end:
+                last_day = monthrange(current.year, current.month)[1]
+                month_end = min(current.replace(day=last_day), end)
+                date_ranges.append({
+                    "dateFrom": current.strftime("%Y-%m-%d"),
+                    "dateTo": month_end.strftime("%Y-%m-%d"),
+                })
+                # move to first day of next month
+                if current.month == 12:
+                    current = current.replace(year=current.year + 1, month=1, day=1)
+                else:
+                    current = current.replace(month=current.month + 1, day=1)
+        else:  # day
+            current = start
+            while current <= end:
+                date_ranges.append({
+                    "dateFrom": current.strftime("%Y-%m-%d"),
+                    "dateTo": current.strftime("%Y-%m-%d"),
+                })
+                current += timedelta(days=1)
+
+        payload = {
+            "filters": {"locationName": locationName},
+            "dateField": "samplingDate",
+            "queries": queries,
+            "dateRanges": date_ranges,
+        }
+
+        async with aiohttp.ClientSession() as session:
+            async with session.post(
+                    f"{self.server_ip}/component/queriesOverTime",
+                    json=payload,
+                    headers={"accept": "application/json"},
+            ) as response:
+                result = await response.json()
+                if "error" in result:
+                    raise RuntimeError(result["error"])
+                return result.get("data", {})
+
 
     async def get_date_range(self) -> Tuple[Optional[datetime], Optional[datetime]]:
         """
@@ -761,16 +1289,58 @@ class WiseLoculusLapis(Lapis):
             logging.error(traceback.format_exc())
             raise APIError(f"Unexpected error while fetching co-occurrence data: {str(e)}", details=str(e))
 
+    # ── Tallymut fetching (LAPIS-sourced deconvolution input) ────────────────
+    #
+    # Used by the Abundance & Co-occurrence tab to source LolliPop deconvolution
+    # input directly from LAPIS instead of a pre-built tallymut.tsv file.
+    # Wastewater is sampled ~2x/week: get_tallymut fetches the real sampling
+    # dates first, then asks /component/nucleotideMutationsOverTime for them.
+
+    # The sampling-dates request is the first one of every task and was the
+    # only one with a single try (2026-12-03): on 2 Dec one answer later than
+    # 30 s ended Zürich's deep scan. Tried again after a timeout, a dropped
+    # connection or a gateway error, as the read requests are.
+    _DATES_RETRY_WAITS = (3, 10)   # seconds before the 2nd and the 3rd try
 
     async def _get_sampling_dates(
         self,
         locationName: str,
         date_range: Tuple[datetime, datetime],
     ) -> List[str]:
+        """_get_sampling_dates_once, tried up to 3 times. Any other error, or
+        the last failure, is raised."""
+        waits = list(self._DATES_RETRY_WAITS)
+        while True:
+            try:
+                return await self._get_sampling_dates_once(locationName, date_range)
+            except APIError as e:
+                txt = f"{e} {getattr(e, 'details', '') or ''}".lower()
+                transient = (getattr(e, "status_code", None) in (502, 503, 504)
+                             or "did not answer in time" in txt or "timeout" in txt
+                             or "connection" in txt or "disconnected" in txt)
+                if not transient or not waits:
+                    raise
+                wait = waits.pop(0)
+                logging.warning(f"sampling dates: {locationName} failed ({e}); "
+                                f"trying again in {wait} s")
+                await asyncio.sleep(wait)
+
+    async def _get_sampling_dates_once(
+        self,
+        locationName: str,
+        date_range: Tuple[datetime, datetime],
+    ) -> List[str]:
         """
         Fetch actual sampling dates available for a location and date range.
-        Wastewater is sampled ~2x/week, not daily.
+
+        Wastewater is sampled ~2x/week, not daily — this avoids generating
+        mostly-empty requests for dates with no samples.
+
+        Returns ISO date strings sorted ascending. Raises APIError on failure
+        rather than returning an empty list silently — callers should not
+        mistake "API failed" for "no samples exist."
         """
+
         payload = {
             "locationName": locationName,
             "samplingDateFrom": date_range[0].strftime('%Y-%m-%d'),
@@ -795,6 +1365,12 @@ class WiseLoculusLapis(Lapis):
                             for row in data.get("data", [])
                             if row.get("samplingDate")
                         })
+                        logging.info(
+                            f"Found {len(dates)} sampling dates for "
+                            f"{locationName} "
+                            f"{payload['samplingDateFrom']} → "
+                            f"{payload['samplingDateTo']}"
+                        )
                         return dates
                     else:
                         error_text = await response.text()
@@ -806,6 +1382,8 @@ class WiseLoculusLapis(Lapis):
                         )
         except APIError:
             raise
+        except asyncio.TimeoutError as e:
+            raise self._handle_connection_error(e, "fetching sampling dates")
         except OSError as e:
             raise self._handle_connection_error(e, "fetching sampling dates")
         except aiohttp.ClientError as e:

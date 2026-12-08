@@ -1169,7 +1169,7 @@ def build_summary_html(
 
 def app():
 
-    st.title("🔬 Primer & Probe Checker")
+    st.title("🧬 Primer & Probe Checker")
     st.markdown(
         """
         Upload primer/probe sequences.

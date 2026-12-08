@@ -1,0 +1,115 @@
+scope:
+  # Query only positions where the panel variants disagree. Positions where
+  # every panel variant carries the same mutation cannot change the
+  # matched/unexplained decision, so they are pure cost.
+  discriminating_positions_only: false
+
+  # Build the co-occurrence position set from all tracked (cowwid/OT) variant
+  # signatures rather than just the selected panel. This is what makes the
+  # scanner able to detect OT variants missing from the panel.
+  use_tracked_variants: true
+
+  # Deep scan (phase 2 of a run): also read the positions where the DATA shows a
+  # substitution (>= check.absent_freq of >= check.min_cov reads in the city and
+  # window, from LAPIS nucleotideMutations), so the scanner can see a lineage's
+  # newest mutations and undesignated ones. The completeness graph stays on the
+  # listed positions. false = scanner on the listed positions only (as before).
+  data_positions: true
+
+# ── ★ markers — shared by the co-occurrence check and the scanner ──────────
+# A mutation is a ★ (specific) marker for a variant/finding when few lineages
+# OUTSIDE its own family carry it (its own sublineages never count against it).
+# Carriers under a recombinant MADE FROM the variant (XFV = LP.8.1 × XFG.3.3.1
+# for XFG's 8350C) inherited it and don't count; every other carrier does,
+# including unrelated recombinants (parents from app/data/alias_key.json).
+# Worker setting: changing it needs a worker restart + re-scan.
+markers:
+  out_other_max: 5      # carriers outside the family that didn't inherit it
+
+# ── Co-occurrence check: a vote among each panel variant's ★ markers ────────
+# Per city, pooled over all samples in the chosen dates. Reads only —
+# never the deconvolution abundance. Applied in the UI: a streamlit restart is
+# enough. Verdict words (code and UI): present / absent / mixed / not covered.
+check:
+  min_cov: 100          # reads covering a marker to measure it
+  present_freq: 0.05    # present: >= 5% of covering reads carry it ...
+  link_min: 0.8         # ... and >= 80% of those match the variant at neighbouring
+  min_link: 20          #     positions (needs >= 20 such reads)
+  absent_freq: 0.01     # absent: < 1% carry it
+  # The cell's verdict is a simple majority of the measured markers (no setting,
+  # 2026-10-20; until then confirm_share 0.75 / notfound_share 0.25): more present
+  # than absent -> present, more absent -> absent, a tie -> mixed.
+  min_present: 2        # present also needs at least 2 markers present (one alone
+                        #   can come from an unrelated lineage: XFZ carries LP.8's 1954A)
+  calendar_samples: 12  # Evidence squares shown per row, the newest; the cell always
+                        #   adds up ALL samples in the chosen dates
+  cap_reads: 1000       # ... each counting at most this many reads per marker, so a
+                        #   sample with a few huge amplicons can't outvote the others
+  cov_factor: 10        # ... and at most this × its median depth: every sample votes,
+                        #   weighted by its coverage (a jackpot sample, median depth 2,
+                        #   400,000 reads at one marker, counts as 20 reads)
+
+# ── Sample quality: coverage of each sample (process.sample_qc) ────────────
+# Read at 96 positions, one per ArticV5.4.2 amplicon (process.sample_qc.PROBES;
+# 2026-11-18, until then 119 positions, one every 250 bases) by the panel check
+# (worker: changing the positions needs a re-run; the thresholds apply in the UI).
+quality:
+  min_median_depth: 20  # well covered: median depth over the 96 amplicons >= this
+  min_share_100x: 0.4   #   ... and >= this share of them with >= 100 reads
+
+# ── Scanner: names co-occurrence signal the panel doesn't explain ──────────
+# Worker settings: changing them needs a worker restart + re-scan.
+scanner:
+  min_fingerprint: 2          # mutations beyond the panel needed on a read to START
+                              #   a finding (1 = allele frequency, not a haplotype)
+  read_threshold_max: 500     # reads behind one fingerprint (summed over fragments),
+  read_threshold_share: 0.005 #   scaled down for small cities: min(max, share x all
+  read_threshold_floor: 20    #   unexplained reads), never below the floor
+  small_candidate_set: 15     # <= this many matching lineages = specific enough to name
+  min_family_share: 0.9       # more candidates: named if >= 90% fall in one family
+  min_clade_depth: 6          # ... or if their common clade is at least this deep
+
+
+# ── Evidence: when a finding is confirmed ─────────────────────────────────
+# A day counts when a finding's ★ evidence has >= min_reads reads that are
+# >= min_share of all informative reads that day (matched + unexplained).
+# Confirmed with >= min_days such days; fewer -> "Seen on 1 day only".
+# Worker setting: changing it needs a worker restart + re-scan.
+evidence:
+  min_reads: 20
+  min_share: 0.005
+  min_days: 2
+  relative_share: 0.95 # combinations: recombinant trees carrying >= this share of a
+                       # RECOMBINANT finding's mutation count as its family
+
+# ── Completeness graph ────────────────────────────────────────────────────
+# Applied in the UI: a streamlit restart is enough.
+graph:
+  min_reads: 1000       # a sampling date needs >= this many informative reads to be drawn
+  match_fraction: 0.8   # an unexplained read counts for a found lineage (red) when it
+                        #   carries >= this share of one of its mutation groups
+
+# ── List lengths on the page ──────────────────────────────────────────────
+# Longer lists are cut; the page says "showing N of M". cross_check_max is
+# how many lineages found elsewhere are checked per city (phase 3).
+# findings_check_max is how many lineages a city's own deep scan found get
+# their ★ check in that city (worker setting: needs a worker restart).
+lists:
+  cross_check_max: 40
+  findings_check_max: 40
+  named_only_max: 0     # "not confirmed" lineages listed (0 = hidden, with a count):
+                        #   reads also fit related lineages (XFV.5, RE.2.2 …)
+  broad_max: 25
+  near_changes_max: 8
+
+# ── Tracking: is a found lineage big enough to add? (process.track) ─────────
+# "Check found lineages in deconvolution" runs a trial deconvolution of the
+# panel + the found lineages; + Add then needs, besides the weeks in a row,
+# at least add_min_share in one well-covered city (mean of the last_days).
+# UI only: a streamlit restart is enough. 2026-11-03: TA.1, PJ.2.1, ST.1 at
+# 8-43 %; lineages with coocs on 1 sample per city at 0.1-0.3 %; lineages not
+# there (LP.8, XEC, BA.3.2) up to ~0.8 %.
+track:
+  add_min_share: 0.02
+  small_share: 0.01
+  last_days: 14

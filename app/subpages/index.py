@@ -22,7 +22,7 @@ def app():
     st.write("## Overview")
     st.write("This is a Proof-Of-Concept for the FAIR-CBG Grant Objective: Fast querying of short reads.")
     
-    st.write("We bring full transparency of Sars-Cov-2 mutations found Swiss wastewater sequencing data for the recent weeks to the browser.")
+    st.write("We bring full transparency of SARS-CoV-2 mutations found in Swiss wastewater sequencing data for the recent weeks to the browser.")
     
     st.write("Translation and amino acid alignment was performed to enable the direct querying for resistance mutations.")
 
@@ -67,13 +67,11 @@ def app():
     to enable the on-demand estimation of variant abundances. 
     Essentially, making the question of "**Is this variant present?**" practically rapidly solvable.
 
-    The following features are available:           
-    - *Resistance mutations*: Direct lookup of mature protein mutations known to confer resistance to antiviral drugs.
-    - *Dynamic mutation heatmaps*: Search by minimal proportion in Amino acid mutations or Nucleotide mutations 
-    - *Explore variant signatures*: Plot variant-specific mutations over time.
-    - *Explore untracked mutations*: See the mutations not currently accounted for in the variant signatures we track.
-    - *Rapid variant abundance*: Estimate variant abundance over time for an interactively defined set of variants.
-    - *Region-specific mutations*: Explore mutations in specific genes or regions of the genome, userful for primer design.
+    The following pages are available:
+    - *Variant Signature Explorer*: Plot variant-specific mutations over time.
+    - *Abundance & Co-occurrence*: Estimate variant shares over time per city for a panel you define, and check which lineages the reads show, inside and outside the panel.
+    - *Co-occurrence*: Track a set of mutations, or an advanced query, over time as the proportion of reads that match.
+    - *Primer & Probe Checker*: Check whether the binding sites of your primers and probes carry mutations in Swiss wastewater.
     """)
     
 

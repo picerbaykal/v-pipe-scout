@@ -33,6 +33,10 @@ Specifically, V-Pipe Scout enables:
 - **Composition of variant signatures for abundance estimates**  
     - Leveraging clinical sequence databases (e.g., [CovSpectrum](https://cov-spectrum.org/))  
     - Using curated variant signatures
+- **Variant abundance and co-occurrence, per city** (page "Abundance & Co-occurrence")  
+    - Variant shares over time for a panel you define, with [LolliPop](https://github.com/cbg-ethz/LolliPop)  
+    - A check of which lineages the reads show, inside and outside the panel, from mutations seen together on one read  
+    - For maintainers and developers, its rules, tests and known limits: [docs/ABUNDANCE_COOCCURRENCE.md](docs/ABUNDANCE_COOCCURRENCE.md)
 - **Variant fitness inference**  
     - Estimates relative fitness advantages with [covvfit](https://github.com/cbg-ethz/covvfit)  
     - Pooling data across selected locations, with forecasts of future variant dynamics
@@ -40,9 +44,6 @@ Specifically, V-Pipe Scout enables:
     - Share analysis configurations via URLs
     - Collaborate by sharing specific page setups
     - Bookmark and resume analysis sessions
-
-Further, we will implement:
-- On-demand variant abundance estimates by [Lollipop](https://github.com/cbg-ethz/LolliPop)
 
 V-Pipe Scout brings together:
 - [V-pipe](https://github.com/cbg-ethz/V-pipe) - our prime Wastewater Viral Analysis Pipeline, see [publication](https://www.biorxiv.org/content/10.1101/2023.10.16.562462v1.full).

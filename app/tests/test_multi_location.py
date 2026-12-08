@@ -12,10 +12,11 @@ import os
 # Add the parent directory to the path so we can import from app modules
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# Mock streamlit to avoid import issues in tests
-import sys
-from unittest.mock import MagicMock
-sys.modules['streamlit'] = MagicMock()
+# The real streamlit is used; each test replaces the few calls it needs
+# (st.write, st.container, st.columns). Until 2026-12-03 the whole module was
+# swapped for a MagicMock in sys.modules, for every test that ran afterwards:
+# with pytest 9.2 the first test's clean-up then deleted "write" from that mock
+# and the next two tests failed, and run alone the file could not start.
 
 from utils.multi_location import fetch_multi_location_data, validate_location_data
 from interface import MutationType

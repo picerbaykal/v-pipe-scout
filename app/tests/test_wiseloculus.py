@@ -345,7 +345,7 @@ async def test_coocurrences_over_time_simple():
                 if " & " in query and "!" not in query:
                     return MockResponse(json_data=mock_filtered_response)
                 # Check if it's the intersection query (!posN)
-                elif "!123N" in query:
+                elif "!main:123N" in query:      # nucleotide positions carry the segment name
                     return MockResponse(json_data=mock_intersection_response)
             return MockResponse(status=404)
         async def __aenter__(self): return self
@@ -398,7 +398,7 @@ async def test_coocurrences_over_time_advanced():
                 if query == advanced_query:
                     return MockResponse(json_data=mock_filtered_response)
                 # Intersection query should contain !posN for extracted mutations
-                elif "!123N" in query and "!456N" in query and "!789N" in query:
+                elif "!main:123N" in query and "!main:456N" in query and "!main:789N" in query:
                     return MockResponse(json_data=mock_intersection_response)
             return MockResponse(status=404)
         async def __aenter__(self): return self
@@ -918,7 +918,8 @@ def test_transform_query_to_coverage():
     
     # Nucleotide mutations
     query = "[3-of: 23149T, 23224T, 23311T]"
-    expected = "[3-of: !23149N, !23224N, !23311N]"
+    # a nucleotide position is written with its segment, "main:" (LAPIS since 2026-11)
+    expected = "[3-of: !main:23149N, !main:23224N, !main:23311N]"
     assert api._transform_query_to_coverage(query) == expected
     
     # Amino acid mutations
@@ -928,7 +929,7 @@ def test_transform_query_to_coverage():
     
     # Mixed and complex
     query = "A23403G & !23224- & (S:614G | S:614D)"
-    expected = "!23403N & !23224N & (!S:614N | !S:614N)"
+    expected = "!main:23403N & !main:23224N & (!S:614N | !S:614N)"
     assert api._transform_query_to_coverage(query) == expected
     
     # Exact N-of
@@ -938,7 +939,7 @@ def test_transform_query_to_coverage():
 
     # With dots
     query = "23403."
-    expected = "!23403N"
+    expected = "!main:23403N"
     assert api._transform_query_to_coverage(query) == expected
 
 
@@ -1002,8 +1003,9 @@ async def test_coocurrences_uses_connection_limiting():
     # Verify that TCPConnector was created with connection limits
     assert connector_limit is not None, "TCPConnector should be created with a limit"
     assert connector_limit_per_host is not None, "TCPConnector should be created with limit_per_host"
-    assert connector_limit == 50, f"Expected connector limit of 50, got {connector_limit}"
-    assert connector_limit_per_host == 30, f"Expected connector limit_per_host of 30, got {connector_limit_per_host}"
+    from api.wiseloculus import MAX_CONCURRENT_CONNECTIONS, MAX_CONNECTIONS_PER_HOST
+    assert connector_limit == MAX_CONCURRENT_CONNECTIONS == 100
+    assert connector_limit_per_host == MAX_CONNECTIONS_PER_HOST == 50
 
 
 @pytest.mark.asyncio
