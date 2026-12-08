@@ -81,6 +81,8 @@ CSS = """
 .vt .ovw { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center;
            column-gap:10px; row-gap:3px; }
 .vt .ovw .wks { margin-left:auto; }
+.vt .wkbox { overflow-x:auto; max-width:1100px; -webkit-overflow-scrolling:touch;
+             padding-bottom:2px; }
 .vt table.wkt { border-collapse:separate; border-spacing:2px 2px; font-size:12px; margin:4px 0 2px; width:auto; }
 .vt table.wkt th { font-weight:400; color:#6b7280; padding:1px 5px; text-align:center;
                    text-transform:none; letter-spacing:0; border:0 !important; background:none; }
@@ -799,7 +801,13 @@ def _week_block(v, per_city, cities, clin=None, parent=None):
               f"<i class='sq' style='{ks['single mutations only']}'></i>its co-occurrences or mutations seen, not counted "
               f"<i class='sq' style='{ks['not seen']}'></i>not seen "
               f"<i class='sq' style='{ks['undecided']}'></i>undecided · hover a square or a number</div>")
-    return (f"<table class='wkt'><tr><th></th>{head}<th></th></tr>{''.join(rows)}</table>" + legend)
+    # its own scroll box (2026-12-08): one column per week, so "All dates"
+    # (about 36 weeks) made the table wider than the screen and dragged the
+    # whole tree with it (.vtw scrolls). Here the weeks scroll on their own
+    # and the tree keeps its width. The newest week is at the right end, so
+    # the box opens scrolled to the end (data-wkt, the component's script).
+    return (f"<div class='wkbox' data-wkt='1'><table class='wkt'><tr><th></th>{head}"
+            f"<th></th></tr>{''.join(rows)}</table></div>" + legend)
 
 
 def _detail_row(gid, v, per_city, cities, sel, n_cols, found=False, clin=None, parent=None,
@@ -2604,6 +2612,7 @@ window.vtClick = function (e, send, sendHeight) {
         a.textContent = "▾";
       });
       sendHeight();
+      if (typeof window.wkEnd === "function") window.wkEnd();
     }
     if (own.length === heads.length && i >= 0 && !td.classList.contains("sel")) {
       send("streamlit:setComponentValue",
@@ -2622,12 +2631,22 @@ window.vtClick = function (e, send, sendHeight) {
     });
     window.vtOpen[id] = open;
     sendHeight();
+    if (open && typeof window.wkEnd === "function") window.wkEnd();
   }
 };
 
 // open details / groups stay open when the table is redrawn (a city click
 // sends new html, which replaces the whole table) — 2026-10-13
 window.vtOpen = window.vtOpen || {};
+
+// the weeks of the details scroll in their own box (.wkbox): put the newest
+// week in view, which is its right end (2026-12-08). A hidden box measures 0,
+// so this runs after the details are shown.
+window.wkEnd = function () {
+  document.querySelectorAll(".wkbox[data-wkt]").forEach(function (b) {
+    if (b.scrollWidth > b.clientWidth) { b.scrollLeft = b.scrollWidth; }
+  });
+};
 window.vtReopen = function () {
   Object.keys(window.vtOpen).forEach(function (id) {
     var open = window.vtOpen[id];
@@ -2659,6 +2678,7 @@ if (!window.vtRO && window.ResizeObserver) {
 }
 setTimeout(function () {
   if (typeof window.sendHeight === "function") window.sendHeight();
+  if (typeof window.wkEnd === "function") window.wkEnd();
 }, 300);
 """
 
