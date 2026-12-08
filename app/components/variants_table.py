@@ -536,13 +536,32 @@ def _det_link(gid):
     return f"<span class='det' data-grp='{gid}'>details <span class='arr'>▸</span></span>"
 
 
-# Outside links (2026-10-13): the lineage's wastewater page on GenSpectrum
-# (mutation heatmaps, chosen city) and its ★ markers in clinical sequences on
-# CoV-Spectrum (which lineages carry them, alone or together).
-GENSPECTRUM_WW = ("https://genspectrum.org/swiss-wastewater/covid?locationName={city}"
-                  "&samplingDate=Most+recent+30+days&granularity=day&analysisMode=variant"
-                  "&sequenceType=nucleotide&signatureType=computed&variant={lineage}*"
-                  "&minProportion=0.8&minCount=15&minJaccard=0.75&timeFrame=6months")
+# Outside links: the lineage's wastewater page and the co-occurrence view on
+# the WASAP dashboard, and its markers in clinical sequences on CoV-Spectrum
+# (which lineages carry them, alone or together).
+#
+# 2026-12-08: the two dashboard links replace the former
+# genspectrum.org/swiss-wastewater/covid?... page. The variant view takes the
+# city in `locations` and the lineage in `variant`, both spelled as here
+# ("Zürich (ZH)", "ST.1"); the co-occurrence view takes the city in
+# `locationName` and the positions in `positions`, separated by "|". The old
+# link carried the lineage with a star ("ST.1*", it and everything below it);
+# the dashboard shows the same with and without, so the star is gone.
+_DASHBOARD = "https://dashboard.wasap.genspectrum.org/covid"
+DASHBOARD_WW = _DASHBOARD + "/variant?locations={city}&variant={lineage}"
+DASHBOARD_COOC = (_DASHBOARD + "/cooccurrence?locationName={city}&positionSource=manual"
+                  "&positions={positions}&anchorPosition={anchor}")
+_POS_RE = re.compile(r"^(\d+)")
+
+
+def _date_param(dates):
+    """'&date=2026-08-24--2026-11-15', the dates the page was run on
+    (2026-12-08). Without it the dashboard opens its own 90 days, which is
+    not the period the tree was built on."""
+    d0, d1 = (dates or (None, None))[:2] if dates else (None, None)
+    if not d0 or not d1:
+        return ""
+    return f"&date={str(d0)[:10]}--{str(d1)[:10]}"
 
 
 def _ext(url, text, tip=""):
@@ -551,8 +570,43 @@ def _ext(url, text, tip=""):
             f"style='color:#2563eb;text-decoration:none'>{_e(text)} ↗</a>")
 
 
-def _ww_link(v, city):
-    return GENSPECTRUM_WW.format(city=quote_plus(city), lineage=quote_plus(v))
+def _ww_link(v, city, dates=None):
+    return (DASHBOARD_WW.format(city=quote_plus(city), lineage=quote_plus(v))
+            + _date_param(dates))
+
+
+def _counted_pair(ds):
+    """The co-occurrence behind a city's newest counted day: ([positions], date).
+
+    process.cooc.pair_evidence keeps the best-read pair of every stretch of
+    each counted day (`per_date`: [pair, share, reads, true]); of those the
+    link takes the one without a common mutation first, then the most reads.
+    (None, None) when the city counts nothing.
+    """
+    per_date = ((ds or {}).get("pairs") or {}).get("per_date") or {}
+    if not per_date:
+        return None, None
+    d = max(per_date)
+    best = max((x for x in (per_date.get(d) or []) if x and x[0]),
+               key=lambda x: (x[3], x[2]), default=None)
+    if not best:
+        return None, None
+    pos = sorted({int(m.group(1)) for m in
+                  (_POS_RE.match(p) for p in str(best[0]).split("+")) if m})
+    return (pos, d) if len(pos) > 1 else (None, None)
+
+
+def _cooc_link(ds, city, dates=None):
+    """' · co-occurrence ↗' on the dashboard, the positions of that pair."""
+    pos, d = _counted_pair(ds)
+    if not pos:
+        return ""
+    url = DASHBOARD_COOC.format(city=quote_plus(city),
+                                positions=quote_plus("|".join(str(p) for p in pos)),
+                                anchor=pos[0]) + _date_param(dates)
+    return " · " + _ext(url, "co-occurrence",
+                        f"its {' + '.join(str(p) for p in pos)} on the reads of "
+                        f"{city_name(city)}, counted on {_short_date(d)}")
 
 
 # ── the details' words (2026-10-20): numbers in plain words ──────────────
@@ -749,7 +803,7 @@ def _week_block(v, per_city, cities, clin=None, parent=None):
 
 
 def _detail_row(gid, v, per_city, cities, sel, n_cols, found=False, clin=None, parent=None,
-                tables=True):
+                tables=True, dates=None):
     """The row's details: the recap (2026-12-01, _week_block): where and when
     the lineage is counted, next to the clinical sequences, then its absent
     mutations if any, and the way to its evidence (step 4). The two tables
@@ -768,8 +822,9 @@ def _detail_row(gid, v, per_city, cities, sel, n_cols, found=False, clin=None, p
                 f"<span class='nm' data-assess='{_e(v)}' style='color:#1d4ed8;font-weight:400'>"
                 f"Evidence for {_e(v)} ▸</span><span class='dim'> · </span>")
              + (_clin_links(own[:12]) + " · " if own else "")
-             + _ext(_ww_link(v, sel), f"wastewater, {city_name(sel)} (GenSpectrum)",
-                    "mutation heatmaps of the lineage and its sublineages") + "</div>")
+             + _ext(_ww_link(v, sel, dates), f"wastewater, {city_name(sel)}",
+                    "its mutations week by week on the dashboard, in the chosen dates")
+             + _cooc_link(ds, sel, dates) + "</div>")
     body = _week_block(v, per_city, cities, clin, parent) + allc + links
     return f"<tr class='dt g-{gid} hid'><td colspan='{n_cols}'>{body}</td></tr>"
 
@@ -1117,8 +1172,8 @@ def _panel_overview(per_city, cities, wk=None, trial=None, stats=None):
 
 def _absent_line(chk):
     """The same line for every row (2026-10-27): its mutations on the samples
-    where its co-occurrences were seen, all cities together (process.national.grade):
-    'its mutations on its 13 samples with co-occurrences: 2 measured, 0 absent'. A
+    that counted, all cities together (process.national.grade):
+    'its mutations on its 13 counted samples: 2 measured, 0 absent'. A
     lineage carries all its mutations; several absent on its own samples
     means the reads are probably a close relative (PJ.2.1, Sep-Oct: 4 of 19,
     all inherited from PJ.2)."""
@@ -1130,8 +1185,11 @@ def _absent_line(chk):
     if not g or not g.get("n_measured"):
         return ""
     n = g.get("n_counted")
-    where = (f"on its {n} {_pl(n, 'sample')} with co-occurrences" if n
-             else "on all samples (no sample with co-occurrences)")
+    # "counted", not "with co-occurrences" (2026-12-08): a city can have
+    # co-occurrences on every sample and count none of them, and the cell
+    # above says so ("co-occurrences in 7, none counted")
+    where = (f"on its {n} counted {_pl(n, 'sample')}" if n
+             else "on all samples (none counted)")
     miss, inh = g.get("missing") or [], g.get("missing_inherited") or []
     par = next(((d or {}).get("parent") for d in (chk or {}).values() if (d or {}).get("parent")), "")
     txt = f"its mutations {where}, all cities together: {g['n_measured']} measured, {len(miss)} absent"
@@ -1333,7 +1391,7 @@ def _ovw(label, strip):
 def _calendar_strip(wk, keep=12):
     """One small bar per calendar week, all cities, newest right (2026-12-01,
     process.national.weekly): what was seen that week, not a verdict. The
-    height is the number of cities with co-occurrences on a well-covered sample (the
+    height is the number of cities that counted a well-covered sample (the
     full height = every city), so an arrival reads as a rising shape and
     scattered single samples as low stubs. The colours are the sample
     squares' own (_kind_style): solid = co-occurrences, striped = co-occurrences on thin
@@ -1371,7 +1429,7 @@ def _calendar_strip(wk, keep=12):
             st, h, what = ks["too few reads"], 3, ("no sample" if not w.get("n_samples") else
                                                    what + " · not all cities delivered, not counted")
         tip = (f"{_short_date(w['start'])} – {_short_date(w['end'])}: {what}"
-               + (f" · {w.get('n_pos', 0)} of {w.get('n_samples', 0)} samples with co-occurrences"
+               + (f" · {w.get('n_pos', 0)} of {w.get('n_samples', 0)} samples counted"
                   if w.get("n_samples") else ""))
         if i == lo:
             out.append("<span style='display:inline-flex;gap:2px;align-items:flex-end;"
@@ -1491,7 +1549,7 @@ def _new_grade(f, cities):
     par = next(((chk.get(x) or {}).get("parent") for x in cities if (chk.get(x) or {}).get("parent")), "")
     inh_txt = ("" if not inh else (f", all inherited from {par}" if len(inh) == k and par else
                f", {len(inh)} inherited{' from ' + par if par else ''}"))
-    on = (f"on its {g['n_counted']} {_pl(g['n_counted'], 'sample')} with co-occurrences"
+    on = (f"on its {g['n_counted']} counted {_pl(g['n_counted'], 'sample')}"
           if g.get("n_counted") else "on all samples")
     absent = (f" · note: {k} of its {g.get('n_measured', 0)} mutations absent {on}{inh_txt}: "
               f"{', '.join((g.get('missing') or [])[:8])} (under "
@@ -2113,7 +2171,8 @@ def build(cities, sel, rows, verdicts, findings, current_panel, ot=(),
             dgid = "det-" + re.sub(r"[^A-Za-z0-9]", "_", v)
             cells = _panel_cells(v, pc, cities, sel)
             ov = f"<span data-tip='{_e(ovtip).replace(chr(10), '&#10;')}'>{ov}</span>" if ovtip else ov
-            drow = (_detail_row(dgid, v, pc, cities, sel, n_cols, clin=clinical, parent=pango_parent)
+            drow = (_detail_row(dgid, v, pc, cities, sel, n_cols, clin=clinical,
+                                parent=pango_parent, dates=dates)
                     if any((x or {}).get("timeline") for x in pc.values()) else "")
             ev = _det_link(dgid) if drow else ""
         elif kind == "finding" and v in findings:
@@ -2170,7 +2229,7 @@ def build(cities, sel, rows, verdicts, findings, current_panel, ot=(),
                     f"{sname}: itself {_it} after the lineages below it — {_calc}")
             ov = f"<span data-tip='{_e(ovtip).replace(chr(10), '&#10;')}'>{ov}</span>" if ovtip else ov
             drow = (_detail_row(dgid, v, _chk, cities, sel, n_cols, found=True, clin=clinical,
-                                parent=pango_parent)
+                                parent=pango_parent, dates=dates)
                     if any(x.get("timeline") for x in _chk.values()) else "")
             ev = _det_link(dgid) if drow else ""
         else:  # tracked, not selected
@@ -2650,7 +2709,7 @@ def investigate_view(v, judged, cities, sel, in_panel=False, current_panel=(),
     det = ""
     if has_det:
         det = _detail_row("det-inv", v, pc, cities, sel, n_cols, found=not in_panel,
-                          clin=clinical, parent=pango_parent, tables=False)
+                          clin=clinical, parent=pango_parent, tables=False, dates=dates)
     return (CSS + _frames_note({v: {"weekly": wk}} if wk else {}, {}, dates)
             + f"<div class='vtw'><table class='vt'><thead>{head}</thead>"
               f"<tbody>{row}{det}</tbody></table></div>")

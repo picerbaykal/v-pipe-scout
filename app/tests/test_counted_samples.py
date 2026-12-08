@@ -87,8 +87,8 @@ def test_details_say_where_and_when_for_panel_and_found_rows():
     assert "Wastewater · samples counted / samples read" in html
     assert ">1/14</td>" in html and "<b>4/48</b>" in html          # a week, and the total
     assert html.count("<b style='color:#111827'>2/24</b>") == 2    # Genève and Zürich
-    assert ("its mutations on its 4 samples with co-occurrences, all cities together: 5 measured, "
+    assert ("its mutations on its 4 counted samples, all cities together: 5 measured, "
             "1 absent: 9000A") in html
     assert "data-assess='X'" in html and "Evidence for X" in html
     # a found row's details are the same recap
-    assert vt._detail_row("g", "X", per, C, C[0], 8, found=True).count("its 4 samples") == 1
+    assert vt._detail_row("g", "X", per, C, C[0], 8, found=True).count("its 4 counted samples") == 1
