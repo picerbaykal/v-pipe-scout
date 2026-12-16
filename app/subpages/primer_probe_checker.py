@@ -61,6 +61,64 @@ def get_assay_name(name):
     )
     return m.group(1) if m else clean
 
+
+def assign_roles(results, max_assay_length=300):
+    """
+    Say for each placed piece whether it is a forward primer, a probe or a
+    reverse primer, from where it sits and not from what it is called.
+
+    A probe has to stick inside the stretch its two primers copy. So a piece is
+    a probe when it lies between a piece on the + strand and a piece on the
+    - strand that are at most max_assay_length bases apart, end to end.
+    300 separates dPCR assays (under 200 bases) from ARTIC amplicons (about 400),
+    where a neighbouring amplicon's primer lies between each pair.
+    A piece that is not between two others is a probe if its name says so
+    (get_piece_type); otherwise its strand decides: + forward, - reverse.
+
+    Returns {name: "forward" | "probe" | "reverse"} for the placed pieces.
+    """
+    placed = [r for r in results if r.get("Start") is not None]
+    plus = [r for r in placed if r["Strand"] == "+"]
+    minus = [r for r in placed if r["Strand"] == "-"]
+    roles = {}
+    for piece in placed:
+        lefts = [
+            left for left in plus
+            if left["End"] < piece["Start"]
+            and piece["End"] - left["Start"] < max_assay_length
+        ]
+        between = any(
+            piece["End"] < right["Start"]
+            and right["End"] - left["Start"] + 1 <= max_assay_length
+            for left in lefts for right in minus
+        )
+        if between or get_piece_type(piece["Name"]) == "probe":
+            roles[piece["Name"]] = "probe"
+        else:
+            roles[piece["Name"]] = "forward" if piece["Strand"] == "+" else "reverse"
+    return roles
+
+def describe_upload(roles):
+    """
+    One line saying what the uploaded file holds and how the page reads it.
+    A file with at least one probe is read as dPCR assays, one without as a
+    sequencing primer set. Returns (kind, text), kind "dpcr" or "primer_set".
+    """
+    def count(role, word):
+        n = sum(1 for r in roles.values() if r == role)
+        return n, f"{n} {word}{'' if n == 1 else 's'}"
+
+    n_forward, forward = count("forward", "forward primer")
+    n_probe, probe = count("probe", "probe")
+    n_reverse, reverse = count("reverse", "reverse primer")
+    total = len(roles)
+    pieces = f"{total} piece{'' if total == 1 else 's'} placed"
+    if n_probe:
+        return "dpcr", f"{pieces}: {forward}, {probe}, {reverse} · read as dPCR assays"
+    return "primer_set", f"{pieces}: {forward}, {reverse}, no probes · read as a sequencing primer set"
+
+
+
 # What each letter of an oligo stands for (IUPAC). "Y" is an oligo ordered as a
 # mix of C and T at that base, so it matches a virus carrying either.
 IUPAC_BASES = {
@@ -1391,6 +1449,10 @@ def app():
     if not found:
         st.error("No sequences could be mapped to the reference genome.")
         return
+
+    roles = assign_roles(found)
+    upload_kind, upload_text = describe_upload(roles)
+    st.markdown(upload_text)
 
     # ── Collect positions ──────────────────────────────────────────────────────
     all_positions = set()

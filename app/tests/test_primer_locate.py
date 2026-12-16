@@ -8,6 +8,8 @@ from Bio.Seq import Seq
 
 from subpages.primer_probe_checker import (
     align_primer_to_reference,
+    assign_roles,
+    describe_upload,
     build_primer_heatmap_data,
     oligo_letter_matches,
     extract_positions_from_header,
@@ -220,3 +222,61 @@ class TestDegenerateBases:
         cell = self._cell("R", 0.9)                 # R = A or G; the virus has C and T
         assert cell["status"] == "mismatch"
         assert cell["proportion"] == pytest.approx(1.0)
+
+
+def _placed(name, place):
+    return {"Name": name, "Start": place[0], "End": place[1], "Strand": place[2]}
+
+
+class TestRoles:
+    def test_cdc_by_position(self):
+        roles = assign_roles([_placed(n, place) for n, (_, place) in CDC.items()])
+        assert roles == {"N1-F": "forward", "N1-P": "probe", "N1-R": "reverse",
+                         "N2-F": "forward", "N2-P": "probe", "N2-R": "reverse"}
+
+    def test_names_do_not_matter(self):
+        """The same six pieces under names the name rule cannot read."""
+        other = {"N1-F": "a", "N1-P": "b", "N1-R": "c", "N2-F": "d", "N2-P": "e", "N2-R": "f"}
+        roles = assign_roles([_placed(other[n], place) for n, (_, place) in CDC.items()])
+        assert roles == {"a": "forward", "b": "probe", "c": "reverse",
+                         "d": "forward", "e": "probe", "f": "reverse"}
+
+    def test_artic_has_no_probes(self, artic, reference):
+        results = []
+        for name, seq in artic:
+            place = extract_positions_from_header(name, seq, reference)
+            results.append(_placed(name.split("::")[0], place))
+        roles = assign_roles(results)
+        counts = {role: list(roles.values()).count(role) for role in ("forward", "probe", "reverse")}
+        assert counts == {"forward": 97, "probe": 0, "reverse": 100}
+
+    def test_probe_alone_is_recognised_by_its_name(self):
+        """With no primers around it, position says nothing; the name rule decides."""
+        assert assign_roles([_placed("N1-P", CDC["N1-P"][1])]) == {"N1-P": "probe"}
+
+    def test_pieces_not_placed_get_no_role(self):
+        results = [_placed("N1-F", CDC["N1-F"][1]),
+                   {"Name": "lost", "Start": None, "End": None, "Strand": None}]
+        assert assign_roles(results) == {"N1-F": "forward"}
+
+    def test_two_primers_far_apart_do_not_make_a_probe(self):
+        """N1-F and N2-R are 944 bases apart: N1-P between them is no probe by position."""
+        results = [_placed("x1", CDC["N1-F"][1]), _placed("x2", CDC["N1-P"][1]),
+                   _placed("x3", CDC["N2-R"][1])]
+        assert assign_roles(results)["x2"] == "forward"
+
+
+class TestDescribeUpload:
+    def test_dpcr(self):
+        roles = assign_roles([_placed(n, place) for n, (_, place) in CDC.items()])
+        assert describe_upload(roles) == (
+            "dpcr",
+            "6 pieces placed: 2 forward primers, 2 probes, 2 reverse primers · read as dPCR assays",
+        )
+
+    def test_primer_set(self):
+        roles = {"a": "forward", "b": "reverse", "c": "reverse"}
+        assert describe_upload(roles) == (
+            "primer_set",
+            "3 pieces placed: 1 forward primer, 2 reverse primers, no probes · read as a sequencing primer set",
+        )
