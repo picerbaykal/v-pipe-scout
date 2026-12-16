@@ -8,6 +8,8 @@ from Bio.Seq import Seq
 
 from subpages.primer_probe_checker import (
     align_primer_to_reference,
+    build_primer_heatmap_data,
+    oligo_letter_matches,
     extract_positions_from_header,
     get_primer_letters,
     search_reference,
@@ -53,6 +55,17 @@ class TestHeaderCoordinates:
         assert len(differing) == 6
         assert set(differing.values()) == {1}
 
+    def test_five_oligos_differ_once_the_y_counts_as_c_or_t(self, artic, reference):
+        """SARS-CoV-2_400_84_RIGHT_2 has Y where the reference has C: no difference."""
+        differing = []
+        for name, seq in artic:
+            start, end, strand = extract_positions_from_header(name, seq, reference)
+            letters = get_primer_letters(seq, start, strand)
+            if any(not oligo_letter_matches(base, reference[pos - 1]) for pos, base in letters.items()):
+                differing.append(name.split("::")[0])
+        assert len(differing) == 5
+        assert "SARS-CoV-2_400_84_RIGHT_2" not in differing
+
     def test_header_place_equals_string_search(self, artic, reference):
         """Where the oligo occurs exactly, the header and the search agree."""
         for name, seq in artic:
@@ -71,6 +84,11 @@ class TestHeaderCoordinates:
     def test_strand_comes_from_the_sequence_not_the_name(self, reference):
         seq = str(Seq(reference[28334:28358]).reverse_complement())  # CDC N1-R
         assert extract_positions_from_header("N1-R::NC_045512.2:28334-28358", seq, reference) == (28335, 28358, "-")
+
+    def test_any_reference_name_in_the_header(self, reference):
+        seq = reference[47:78]
+        for header in ("x::MN908947.3:47-78", "x:47-78", "x::chr1:47-78(+)"):
+            assert extract_positions_from_header(header, seq, reference) == (48, 78, "+"), header
 
     def test_no_coordinates_in_header(self, reference):
         assert extract_positions_from_header("N1-F", "GACCCCAAAATCAGCGAAAT", reference) is None
@@ -144,3 +162,61 @@ class TestClosestFit:
     def test_empty_or_too_long(self, reference):
         assert align_primer_to_reference("", reference) is None
         assert align_primer_to_reference("ACGT" * 10, "ACGT") is None
+
+
+class TestDegenerateBases:
+    @pytest.mark.parametrize("letter,yes,no", [
+        ("A", "A", "CGT"), ("Y", "CT", "AG"), ("R", "AG", "CT"),
+        ("S", "CG", "AT"), ("W", "AT", "CG"), ("K", "GT", "AC"), ("M", "AC", "GT"),
+        ("B", "CGT", "A"), ("D", "AGT", "C"), ("H", "ACT", "G"), ("V", "ACG", "T"),
+        ("N", "ACGT", ""),
+    ])
+    def test_letter_stands_for(self, letter, yes, no):
+        assert all(oligo_letter_matches(letter, b) for b in yes)
+        assert not any(oligo_letter_matches(letter, b) for b in no)
+
+    def test_a_deletion_matches_no_letter(self):
+        assert not oligo_letter_matches("N", "-")
+        assert not oligo_letter_matches("A", "-")
+
+    def test_oligo_with_y_is_placed_at_full_identity(self, reference):
+        seq, place = CDC["N2-F"]                    # TTACAAACATTGGCCGCAAA
+        with_y = "Y" + seq[1:]                      # first base T -> Y (C or T)
+        got = align_primer_to_reference(with_y, reference)
+        assert got[:3] == place
+        assert got[3] == 1.0
+        assert got[4] == 1
+
+    def test_y_on_a_reverse_primer(self, reference):
+        """The oligo is written 5'->3'; on the genome's strand its Y reads as R."""
+        seq, place = CDC["N1-R"]                    # TCTGGTTACTGCCAGTTGAATCTG
+        with_y = seq[0] + "Y" + seq[2:]             # second base C -> Y (C or T)
+        got = align_primer_to_reference(with_y, reference)
+        assert got[:3] == place
+        assert got[3] == 1.0
+        assert get_primer_letters(with_y, place[0], "-")[place[1] - 1] == "R"
+
+    @staticmethod
+    def _cell(oligo_letter, share_t):
+        """One oligo base at position 100 (reference C), one month, C100T at share_t."""
+        time_series = {"C100T": {"2026-07": {
+            "proportion": share_t, "coverage": 2000, "count": int(2000 * share_t)}}}
+        results = [{"Name": "X-F", "Start": 100, "End": 100, "Strand": "+",
+                    "PrimerLetters": {100: oligo_letter}}]
+        return build_primer_heatmap_data(time_series, results, {}, threshold=0.5)["X-F"]["months"]["2026-07"]
+
+    def test_plain_c_is_a_mismatch_when_t_circulates(self):
+        cell = self._cell("C", 0.9)
+        assert cell["status"] == "mismatch"
+        assert cell["proportion"] == pytest.approx(0.9)
+
+    def test_y_matches_when_t_circulates(self):
+        assert self._cell("Y", 0.9)["status"] == "match"
+
+    def test_y_matches_when_c_circulates(self):
+        assert self._cell("Y", 0.1)["status"] == "match"
+
+    def test_r_is_a_mismatch_and_none_of_the_virus_matches_it(self):
+        cell = self._cell("R", 0.9)                 # R = A or G; the virus has C and T
+        assert cell["status"] == "mismatch"
+        assert cell["proportion"] == pytest.approx(1.0)

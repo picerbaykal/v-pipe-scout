@@ -61,7 +61,22 @@ def get_assay_name(name):
     )
     return m.group(1) if m else clean
 
+# What each letter of an oligo stands for (IUPAC). "Y" is an oligo ordered as a
+# mix of C and T at that base, so it matches a virus carrying either.
+IUPAC_BASES = {
+    "A": "A", "C": "C", "G": "G", "T": "T", "U": "T",
+    "R": "AG", "Y": "CT", "S": "CG", "W": "AT", "K": "GT", "M": "AC",
+    "B": "CGT", "D": "AGT", "H": "ACT", "V": "ACG", "N": "ACGT",
+}
 
+def oligo_letter_matches(oligo_letter, base):
+    """True when the base is one of those the oligo's letter stands for."""
+    return base in IUPAC_BASES.get(oligo_letter, oligo_letter)
+
+
+def oligo_letter_matches(oligo_letter, base):
+    """True when the base is one of those the oligo's letter stands for."""
+    return base in IUPAC_BASES.get(oligo_letter, oligo_letter)
 STATUS_RANK = {"OK": 0, "Watch": 1, "Compromised": 2}
 STATUS_STYLE = {
     "OK": ("#e9f5e1", "#3b6d11"),
@@ -157,7 +172,7 @@ def extract_positions_from_header(header, primer_seq, reference, min_identity=0.
     has no coordinates, the length fits neither reading, or the oligo does not
     sit there (below min_identity) - the caller then searches the reference.
     """
-    match = re.search(r"NC_045512\.2:(\d+)-(\d+)", header.strip())
+    match = re.search(r":(\d+)-(\d+)(?:\([+-]\))?$", header.strip())
     if not match:
         return None
     first, end = int(match.group(1)), int(match.group(2))
@@ -172,8 +187,8 @@ def extract_positions_from_header(header, primer_seq, reference, min_identity=0.
     if length == 0 or len(window) != length:
         return None
     rev_comp = str(Seq(primer_seq).reverse_complement())
-    same_plus = sum(a == b for a, b in zip(window, primer_seq))
-    same_minus = sum(a == b for a, b in zip(window, rev_comp))
+    same_plus = sum(oligo_letter_matches(o, b) for o, b in zip(primer_seq, window))
+    same_minus = sum(oligo_letter_matches(o, b) for o, b in zip(rev_comp, window))
     if max(same_plus, same_minus) / length < min_identity:
         return None
     return start, end, "+" if same_plus >= same_minus else "-"
@@ -226,7 +241,7 @@ def align_primer_to_reference(primer_seq, reference, min_identity=0.80):
         for i in range(len(reference) - length + 1):
             differences = 0
             for a, b in zip(query, reference[i:i + length]):
-                if a != b:
+                if a != b and not oligo_letter_matches(a, b):
                     differences += 1
                     if differences > fewest:
                         break
@@ -546,9 +561,15 @@ def build_primer_heatmap_data(time_series, results, dominant_letters, threshold=
                 top_frac = shares[top_alt]
                 reads = (top_alt, counts.get(top_alt, 0), coverage, top_frac)
                 circulating = top_alt if top_frac > threshold else ref_letter
-                primer_share = ref_share if primer_letter == ref_letter else shares.get(primer_letter, 0.0)
+                # share of the virus carrying a base the oligo's letter stands for
+                primer_share = sum(
+                    frac for base, frac in shares.items()
+                    if oligo_letter_matches(primer_letter, base)
+                )
+                if oligo_letter_matches(primer_letter, ref_letter):
+                    primer_share += ref_share
 
-                if primer_letter != circulating:
+                if not oligo_letter_matches(primer_letter, circulating):
                     mismatch_count += 1
                     share = 1.0 - primer_share
                     if share > worst_share or worst is None:
@@ -814,7 +835,7 @@ def build_summary_html(
         # check primer vs dominant circulating letter
         for pos, primer_letter in primer_letters.items():
             dominant = dominant_letters.get(pos)
-            if dominant and dominant != primer_letter:
+            if dominant and not oligo_letter_matches(primer_letter, dominant):
                 primer_summary[name]["primer_match"] = False
                 primer_summary[name]["mismatch_positions"].append(
                     f"{pos}({primer_letter}→{dominant})"
