@@ -145,18 +145,38 @@ def calculate_gc_content(primer_seq):
     gc = sum(1 for base in seq if base in "GC")
     return gc / len(seq)
 
-def extract_positions_from_header(header):
+def extract_positions_from_header(header, primer_seq, reference, min_identity=0.80):
+    """
+    Read an oligo's place from a FASTA header such as "name::NC_045512.2:47-78".
+
+    The oligo's own length says how the two numbers count:
+      end - start     == length  ->  the start counts from 0 (bedtools getfasta), so +1
+      end - start + 1 == length  ->  the start counts from 1
+    The strand is the one on which the oligo fits the reference better there.
+    Returns (start, end, strand), 1-based and inclusive, or None when the header
+    has no coordinates, the length fits neither reading, or the oligo does not
+    sit there (below min_identity) - the caller then searches the reference.
+    """
     match = re.search(r"NC_045512\.2:(\d+)-(\d+)", header.strip())
-    if match:
-        start = int(match.group(1))
-        end = int(match.group(2))
-        # detect strand from primer name
-        if "_RIGHT" in header.upper():
-            strand = "-"
-        else:
-            strand = "+"
-        return start, end, strand
-    return None
+    if not match:
+        return None
+    first, end = int(match.group(1)), int(match.group(2))
+    length = len(primer_seq)
+    if end - first == length:
+        start = first + 1
+    elif end - first + 1 == length:
+        start = first
+    else:
+        return None
+    window = reference[start - 1:end]
+    if length == 0 or len(window) != length:
+        return None
+    rev_comp = str(Seq(primer_seq).reverse_complement())
+    same_plus = sum(a == b for a, b in zip(window, primer_seq))
+    same_minus = sum(a == b for a, b in zip(window, rev_comp))
+    if max(same_plus, same_minus) / length < min_identity:
+        return None
+    return start, end, "+" if same_plus >= same_minus else "-"
 
 def search_reference(primer_seq, ref_seq):
     seq_len = len(primer_seq)
@@ -182,52 +202,43 @@ def get_primer_letters(primer_seq, start, strand):
         for i in range(len(primer_seq))
     }
 
-from Bio import Align
-
 def align_primer_to_reference(primer_seq, reference, min_identity=0.80):
     """
-    Fallback alignment when exact string search fails.
-    Uses Biopython PairwiseAligner (local alignment).
-    Returns (start, end, strand, identity) or None if below threshold.
+    Place an oligo that is not an exact copy of the reference.
+
+    The oligo is laid at every position of the reference, on both strands, and
+    the differing bases are counted; no base is dropped and no gap is opened.
+    The place with the fewest differences wins, if it reaches min_identity.
+
+    Returns (start, end, strand, identity, n_places), 1-based and inclusive,
+    or None when no place reaches min_identity. n_places is how many places
+    share the fewest differences: above 1, the oligo's place is not certain.
+    An oligo with a base inserted or deleted against the reference is not found.
     """
-    aligner = Align.PairwiseAligner()
-    aligner.mode = 'local'
-    aligner.match_score = 2
-    aligner.mismatch_score = -1
-    aligner.open_gap_score = -5
-    aligner.extend_gap_score = -0.5
-
-    # try forward strand
-    alignments = aligner.align(reference, primer_seq)
-    if alignments:
-        best = alignments[0]
-        ref_start = best.aligned[0][0][0]
-        ref_end = best.aligned[0][-1][-1]
-        matches = sum(
-            reference[ref_start + i] == primer_seq[i]
-            for i in range(len(primer_seq))
-            if ref_start + i < len(reference)
-        )
-        identity = matches / len(primer_seq)
-        if identity >= min_identity:
-            return ref_start + 1, ref_start + len(primer_seq), "+", identity
-
-    # try reverse complement
+    length = len(primer_seq)
+    if length == 0 or length > len(reference):
+        return None
+    allowed = int(length * (1 - min_identity) + 1e-9)  # e.g. 4 differences in 20 bases
+    fewest = allowed
+    places = []
     rev_comp = str(Seq(primer_seq).reverse_complement())
-    alignments = aligner.align(reference, rev_comp)
-    if alignments:
-        best = alignments[0]
-        ref_start = best.aligned[0][0][0]
-        matches = sum(
-            reference[ref_start + i] == rev_comp[i]
-            for i in range(len(rev_comp))
-            if ref_start + i < len(reference)
-        )
-        identity = matches / len(rev_comp)
-        if identity >= min_identity:
-            return ref_start + 1, ref_start + len(primer_seq), "-", identity
-
-    return None
+    for strand, query in (("+", primer_seq), ("-", rev_comp)):
+        for i in range(len(reference) - length + 1):
+            differences = 0
+            for a, b in zip(query, reference[i:i + length]):
+                if a != b:
+                    differences += 1
+                    if differences > fewest:
+                        break
+            else:
+                if differences < fewest:
+                    fewest = differences
+                    places = []
+                places.append((i + 1, i + length, strand))
+    if not places:
+        return None
+    start, end, strand = places[0]
+    return start, end, strand, (length - fewest) / length, len(places)
 
 def build_genspectrum_urls(start, end, reference, location=None):
     region = reference[start - 1:end]
@@ -1305,7 +1316,7 @@ def app():
     results = []
     for name, seq in sequences.items():
         clean_name = name.split("::")[0]
-        positions = extract_positions_from_header(name)
+        positions = extract_positions_from_header(name, seq, reference)
         if positions:
             start, end, strand = positions
             method = "from header"
@@ -1315,15 +1326,19 @@ def app():
                 start, end, strand = found_pos
                 method = "string search"
             else:
-                # fallback to alignment
+                # not an exact copy: the place with the fewest differing bases
                 aligned = align_primer_to_reference(seq, reference)
-                if aligned:
-                    start, end, strand, identity = aligned
-                    method = f"alignment ({identity:.0%} identity)"
+                if aligned and aligned[4] == 1:
+                    start, end, strand, identity, _ = aligned
+                    method = f"closest fit ({identity:.0%} identity)"
                 else:
+                    if aligned:
+                        not_placed = f"fits {aligned[4]} places equally well, not placed"
+                    else:
+                        not_placed = "not found: no place where at least 80% of the bases match"
                     results.append({
                         "Name": clean_name, "Start": None, "End": None,
-                        "Strand": None, "Method": "not found",
+                        "Strand": None, "Method": not_placed,
                         "PrimerLetters": {},  # ← empty dict, no position found
                         "Link A": None, "Link B": None,
                     })
@@ -1348,9 +1363,9 @@ def app():
                 st.text(f"{r['Name']} — {r['Start']}–{r['End']} ({r['Strand']}) — {r['Method']}")
 
     if not_found:
-        with st.expander(f"⚠️ Not found on reference ({len(not_found)} sequences)"):
+        with st.expander(f"⚠️ Not placed on the reference ({len(not_found)} sequences)"):
             for r in not_found:
-                st.text(f"{r['Name']} — not found (likely designed for a newer variant genome)")
+                st.text(f"{r['Name']} — {r['Method']}")
 
     if not found:
         st.error("No sequences could be mapped to the reference genome.")
