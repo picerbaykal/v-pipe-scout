@@ -135,6 +135,122 @@ def oligo_letter_matches(oligo_letter, base):
 def oligo_letter_matches(oligo_letter, base):
     """True when the base is one of those the oligo's letter stands for."""
     return base in IUPAC_BASES.get(oligo_letter, oligo_letter)
+
+def group_assays(results, roles, max_assay_length=300):
+    """
+    Put the placed pieces together into dPCR assays, by where they sit.
+
+    An assay is a forward primer, the nearest reverse primer that starts after
+    it and ends at most max_assay_length bases from its start, and the probes
+    lying between the two. A pair with no probe between is not an assay here
+    (two neighbouring sequencing primers would otherwise count as one).
+
+    Returns a list, in genome order, of
+    {"name", "start", "end", "pieces": [forward, probe..., reverse]}.
+    """
+    placed = [r for r in results if r.get("Start") is not None]
+    by_role = {"forward": [], "probe": [], "reverse": []}
+    for piece in placed:
+        by_role[roles[piece["Name"]]].append(piece)
+    assays = []
+    for forward in sorted(by_role["forward"], key=lambda r: r["Start"]):
+        partners = [
+            r for r in by_role["reverse"]
+            if forward["End"] < r["Start"]
+            and r["End"] - forward["Start"] + 1 <= max_assay_length
+        ]
+        if not partners:
+            continue
+        reverse = min(partners, key=lambda r: r["Start"])
+        probes = sorted(
+            (p for p in by_role["probe"]
+             if forward["End"] < p["Start"] and p["End"] < reverse["Start"]),
+            key=lambda r: r["Start"],
+        )
+        if not probes:
+            continue
+        assays.append({
+            "name": get_assay_name(forward["Name"]),
+            "start": forward["Start"],
+            "end": reverse["End"],
+            "pieces": [forward] + probes + [reverse],
+        })
+    return assays
+
+def latest_month_with_data(time_series, min_coverage):
+    """The latest month in which a listed position has at least min_coverage reads, or None."""
+    months = sorted({
+        month
+        for per_month in time_series.values()
+        for month, cell in per_month.items()
+        if cell.get("coverage", 0) >= min_coverage
+    })
+    return months[-1] if months else None
+
+def assay_mutations(assay, roles, time_series, month, flag_threshold, watch_threshold,
+                    three_prime_n, min_coverage):
+    """
+    The facts about every listed mutation that lies on a piece of this assay,
+    for one month. One dict per mutation, in genome order:
+
+      mutation, position, piece, role, base (1-based, counted from the piece's
+      5' end), length, in_3prime_zone, share, reads,
+      matched: the piece's own letter stands for the mutated letter,
+      differ:  share of reads whose letter the piece does not stand for,
+      colour:  "hollow" fewer reads than min_coverage
+               "red"    differ above the flag threshold, on a probe or in a primer's 3' zone
+               "blue"   differ above the flag threshold elsewhere, or at least the watch threshold
+               "grey"   differ under the watch threshold
+
+    When the piece carries the mutated letter and not the reference letter
+    (an updated primer), differ is taken as 1 - share: other letters at that
+    position are not counted.
+    """
+    facts = []
+    for mutation, per_month in time_series.items():
+        parts = re.match(r"^([A-Z-])(\d+)([A-Z-])$", mutation)
+        if not parts:
+            continue
+        ref_letter, position, alt_letter = parts.group(1), int(parts.group(2)), parts.group(3)
+        for piece in assay["pieces"]:
+            if not piece["Start"] <= position <= piece["End"]:
+                continue
+            cell = per_month.get(month, {})
+            share = cell.get("proportion", 0.0)
+            reads = cell.get("coverage", 0)
+            role = roles[piece["Name"]]
+            base, length = get_mismatch_position_index(
+                position, piece["Start"], piece["End"], piece["Strand"]
+            )
+            in_zone = role != "probe" and position in get_3prime_positions(
+                piece["Start"], piece["End"], piece["Strand"], n_bases=three_prime_n
+            )
+            piece_letter = piece.get("PrimerLetters", {}).get(position, ref_letter)
+            matched = oligo_letter_matches(piece_letter, alt_letter)
+            if not matched:
+                differ = share
+            elif oligo_letter_matches(piece_letter, ref_letter):
+                differ = 0.0
+            else:
+                differ = 1.0 - share
+            if reads < min_coverage:
+                colour = "hollow"
+            elif differ > flag_threshold and (role == "probe" or in_zone):
+                colour = "red"
+            elif differ > flag_threshold or differ >= watch_threshold:
+                colour = "blue"
+            else:
+                colour = "grey"
+            facts.append({
+                "mutation": mutation, "position": position, "piece": piece["Name"],
+                "role": role, "base": base, "length": length,
+                "in_3prime_zone": in_zone, "share": share, "reads": reads,
+                "matched": matched, "differ": differ, "colour": colour,
+            })
+    return sorted(facts, key=lambda f: f["position"])
+
+
+
 STATUS_RANK = {"OK": 0, "Watch": 1, "Compromised": 2}
 STATUS_STYLE = {
     "OK": ("#e9f5e1", "#3b6d11"),

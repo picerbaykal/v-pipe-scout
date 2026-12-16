@@ -8,6 +8,9 @@ from Bio.Seq import Seq
 
 from subpages.primer_probe_checker import (
     align_primer_to_reference,
+    assay_mutations,
+    group_assays,
+    latest_month_with_data,
     assign_roles,
     describe_upload,
     build_primer_heatmap_data,
@@ -280,3 +283,113 @@ class TestDescribeUpload:
             "primer_set",
             "3 pieces placed: 1 forward primer, 2 reverse primers, no probes · read as a sequencing primer set",
         )
+
+
+def _piece(name, seq=None, place=None):
+    """A placed piece as the page holds it, with its expected letters."""
+    seq = seq or CDC[name][0]
+    place = place or CDC[name][1]
+    piece = _placed(name, place)
+    piece["PrimerLetters"] = get_primer_letters(seq, place[0], place[2])
+    return piece
+
+
+def _cdc_pieces():
+    return [_piece(name) for name in CDC]
+
+
+def _series(**shares):
+    """{mutation: {"2026-11": cell}} with 40,000 reads unless (share, reads) is given."""
+    out = {}
+    for mutation, value in shares.items():
+        share, reads = value if isinstance(value, tuple) else (value, 40000)
+        out[mutation] = {"2026-11": {"proportion": share, "coverage": reads, "count": int(share * reads)}}
+    return out
+
+
+class TestGroupAssays:
+    def test_cdc_gives_two_assays(self):
+        pieces = _cdc_pieces()
+        assays = group_assays(pieces, assign_roles(pieces))
+        assert [(a["name"], a["start"], a["end"]) for a in assays] == [
+            ("N1", 28287, 28358), ("N2", 29164, 29230)]
+        assert [p["Name"] for p in assays[0]["pieces"]] == ["N1-F", "N1-P", "N1-R"]
+
+    def test_artic_gives_none(self, artic, reference):
+        pieces = []
+        for name, seq in artic:
+            pieces.append(_placed(name.split("::")[0], extract_positions_from_header(name, seq, reference)))
+        assert group_assays(pieces, assign_roles(pieces)) == []
+
+    def test_a_pair_without_a_probe_is_not_an_assay(self):
+        pieces = [_piece("N1-F"), _piece("N1-R")]
+        assert group_assays(pieces, assign_roles(pieces)) == []
+
+
+class TestLatestMonth:
+    def test_latest_month_with_enough_reads(self):
+        series = {"C28311T": {
+            "2026-10": {"proportion": 1.0, "coverage": 5000, "count": 5000},
+            "2026-11": {"proportion": 1.0, "coverage": 4000, "count": 4000},
+            "2026-12": {"proportion": 0.0, "coverage": 0, "count": 0}}}
+        assert latest_month_with_data(series, 1000) == "2026-11"
+
+    def test_none_when_no_month_has_enough(self):
+        assert latest_month_with_data(_series(C28311T=(1.0, 200)), 1000) is None
+
+
+class TestAssayMutations:
+    @staticmethod
+    def _facts(series, pieces=None):
+        pieces = pieces or _cdc_pieces()
+        roles = assign_roles(pieces)
+        n1 = group_assays(pieces, roles)[0]
+        return {f["mutation"]: f for f in assay_mutations(
+            n1, roles, series, "2026-11", flag_threshold=0.5, watch_threshold=0.2,
+            three_prime_n=5, min_coverage=1000)}
+
+    def test_where_each_mutation_sits(self):
+        facts = self._facts(_series(C28311T=1.0, T28297C=0.64))
+        probe, primer = facts["C28311T"], facts["T28297C"]
+        assert (probe["piece"], probe["role"], probe["base"], probe["length"]) == ("N1-P", "probe", 3, 24)
+        assert (primer["piece"], primer["role"], primer["base"], primer["length"]) == ("N1-F", "forward", 11, 20)
+        assert list(facts) == ["T28297C", "C28311T"]
+
+    def test_colours(self):
+        facts = self._facts(_series(
+            C28311T=1.0,            # probe, above the flag threshold
+            T28297C=0.64,           # forward primer, middle, above the flag threshold
+            A28303G=0.60,           # forward primer, 3' zone, above the flag threshold
+            C28290T=0.30,           # forward primer, between watch and flag
+            C28291T=0.12,           # under the watch threshold
+            T28340C=(0.90, 640),    # fewer reads than the minimum
+        ))
+        assert {m: f["colour"] for m, f in facts.items()} == {
+            "C28311T": "red", "T28297C": "blue", "A28303G": "red",
+            "C28290T": "blue", "C28291T": "grey", "T28340C": "hollow"}
+        assert facts["A28303G"]["in_3prime_zone"] and not facts["T28297C"]["in_3prime_zone"]
+
+    def test_the_3prime_zone_of_a_reverse_primer_is_at_its_low_positions(self):
+        facts = self._facts(_series(A28336G=0.9, G28357A=0.9))
+        assert facts["A28336G"]["in_3prime_zone"] and facts["A28336G"]["colour"] == "red"
+        assert not facts["G28357A"]["in_3prime_zone"] and facts["G28357A"]["colour"] == "blue"
+        assert (facts["A28336G"]["base"], facts["A28336G"]["length"]) == (23, 24)
+
+    def test_mutation_outside_the_assay_is_left_out(self):
+        assert self._facts(_series(T29164C=0.5)) == {}
+
+    def test_degenerate_piece_letter_matches_both(self):
+        seq = CDC["N1-P"][0]
+        with_y = seq[:2] + "Y" + seq[3:]            # base 3: C -> Y (C or T)
+        pieces = [_piece("N1-F"), _piece("N1-P", seq=with_y), _piece("N1-R")]
+        fact = self._facts(_series(C28311T=1.0), pieces)["C28311T"]
+        assert fact["matched"] and fact["differ"] == 0.0 and fact["colour"] == "grey"
+
+    def test_updated_probe_carrying_the_mutation(self):
+        seq = CDC["N1-P"][0]
+        updated = seq[:2] + "T" + seq[3:]           # the probe now has T at 28311
+        pieces = [_piece("N1-F"), _piece("N1-P", seq=updated), _piece("N1-R")]
+        at_100 = self._facts(_series(C28311T=1.0), pieces)["C28311T"]
+        at_30 = self._facts(_series(C28311T=0.3), pieces)["C28311T"]
+        assert at_100["matched"] and at_100["differ"] == 0.0 and at_100["colour"] == "grey"
+        assert at_30["differ"] == pytest.approx(0.7) and at_30["colour"] == "red"
