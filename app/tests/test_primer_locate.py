@@ -592,6 +592,11 @@ class TestAssayBlock:
                                          "2026-11", 5, 0.5, 0.01)
         assert "no reads" in html and "Dec 2026" in html
 
+    def test_each_piece_label_gives_its_gc_content(self, reference):
+        html, _ = self._block({}, reference)
+        # N1-F GACCCCAAAATCAGCGAAAT: 9 of 20 letters are G or C
+        assert "28,287–28,306 · 5′ → 3′ · GC 45%" in html
+
     def test_block_without_mutations(self, reference):
         html, height = self._block({}, reference)
         assert "No position where 1.0% of the reads differ from a piece in November 2026." in html

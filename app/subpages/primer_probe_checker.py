@@ -494,10 +494,11 @@ def build_assay_block_html(assay, positions, facts, history, roles, reference, m
             f'background:#e8edf5;border-radius:4px;">{"".join(cells)}</div>'
         )
         arrow = "5′ → 3′" if piece["Strand"] == "+" else "3′ ← 5′"
+        gc = calculate_gc_content("".join(piece.get("PrimerLetters", {}).values()))
         labels.append(
             f'<div style="{span}font-size:12px;color:#1c2024;white-space:nowrap;overflow:visible;">'
             f'<b>{piece["Name"]}</b> <span style="color:#666;">· {ROLE_WORDS[role]} · '
-            f'{piece["Start"]:,}–{piece["End"]:,} · {arrow}</span></div>'
+            f'{piece["Start"]:,}–{piece["End"]:,} · {arrow} · GC {gc:.0%}</span></div>'
         )
 
     # month rows: a column for every position that reached the detect setting in any month
@@ -2122,10 +2123,12 @@ def app():
     )
 
     # ── dPCR assays, letter by letter ───────────────────────────────────────────
+    assay_blocks_shown = False
     if upload_kind == "dpcr":
         assays = group_assays(found, roles)
         shown_month = latest_month_with_data(time_series, min_coverage)
         if assays and shown_month:
+            assay_blocks_shown = True
             st.subheader("Each assay, letter by letter")
             st.caption(
                 f"{datetime.strptime(shown_month, '%Y-%m').strftime('%B %Y')}, the latest month "
@@ -2153,96 +2156,99 @@ def app():
                 )
                 components.html(block_html, height=block_height, scrolling=True)
 
-    st.subheader("Mutation prevalence over time")
+    # the heatmap and the summary repeat what the assay blocks show (shares per month,
+    # status, reads, position); they stay for primer sets, which have no assay blocks
+    if not assay_blocks_shown:
+        st.subheader("Mutation prevalence over time")
 
-    # Which requested months actually have data? (zero-coverage months are dropped)
-    requested_months = [
-        r["dateFrom"][:7]
-        for r in build_monthly_ranges(
-            datetime.strptime(date_from_str, "%Y-%m-%d"),
-            datetime.strptime(date_to_str, "%Y-%m-%d"),
+        # Which requested months actually have data? (zero-coverage months are dropped)
+        requested_months = [
+            r["dateFrom"][:7]
+            for r in build_monthly_ranges(
+                datetime.strptime(date_from_str, "%Y-%m-%d"),
+                datetime.strptime(date_to_str, "%Y-%m-%d"),
+            )
+        ]
+        months_with_data = sorted({
+            m
+            for per_month in time_series.values()
+            for m, v in per_month.items()
+            if v.get("coverage", 0) >= min_coverage
+        })
+        missing_months = [m for m in requested_months if m not in months_with_data]
+
+        if months_with_data:
+            st.caption(
+                f"Site: {selected_location} | requested {date_from_str} to {date_to_str} | "
+                f"data available: {months_with_data[0]} to {months_with_data[-1]}"
+            )
+        if missing_months:
+            shown = ", ".join(missing_months[:6])
+            if len(missing_months) > 6:
+                shown += f" … (+{len(missing_months) - 6} more)"
+            st.info(
+                f"No usable sequencing data (≥{min_coverage:,} reads) for {len(missing_months)} of {len(requested_months)} "
+                f"requested month(s): {shown}. Results for these months are missing or unreliable."
+            )
+        html = build_html_heatmap(heatmap_data)
+        n_heatmap_rows = sum(
+            1 for info in heatmap_data.values()
+            if not all(cell["status"] == "clean" for cell in info["months"].values())
         )
-    ]
-    months_with_data = sorted({
-        m
-        for per_month in time_series.values()
-        for m, v in per_month.items()
-        if v.get("coverage", 0) >= min_coverage
-    })
-    missing_months = [m for m in requested_months if m not in months_with_data]
+        # legend + header + rows; the colour bar needs ~270px; lower rows' tooltips open
+        # upward, so only small tables need extra room below for the top row's tooltip
+        heatmap_height = max(110 + n_heatmap_rows * 46, 270) + (30 if n_heatmap_rows >= 4 else 120)
+        components.html(html, height=heatmap_height, scrolling=True)
+        hidden = [
+            name for name, info in heatmap_data.items()
+            if all(cell["status"] == "clean" for cell in info["months"].values())
+        ]
+        if hidden:
+            st.caption(
+                f"Not shown (no mutation ≥ {detect_threshold:.1%} at any of their positions): "
+                + ", ".join(hidden)
+            )
 
-    if months_with_data:
+        # ── Summary table ──────────────────────────────────────────────────────────
+        st.subheader("Summary")
+
+        summary_html, assay_verdicts = build_summary_html(
+            position_data, found, time_series, dominant_letters,
+            three_prime_n=three_prime_n,
+            min_coverage=min_coverage,
+            mismatch_threshold=mismatch_threshold,
+            watch_threshold=watch_threshold,
+        )
+
+        # verdict per assay (ddPCR) / amplicon (ARTIC)
+        icons = {"OK": "🟢", "Watch": "🟠", "Compromised": "🔴"}
+        if len(assay_verdicts) <= 6:
+            cols = st.columns(len(assay_verdicts))
+            for col, (assay, v) in zip(cols, assay_verdicts.items()):
+                with col:
+                    with st.container(border=True):
+                        st.markdown(f"**{assay}** — {icons[v['status']]} {v['status']}")
+                        st.caption(v["reason"])
+        else:
+            counts = {k: sum(1 for v in assay_verdicts.values() if v["status"] == k) for k in icons}
+            st.markdown(
+                f"**{len(assay_verdicts)} assays/amplicons:** "
+                f"🔴 {counts['Compromised']} compromised · 🟠 {counts['Watch']} watch · 🟢 {counts['OK']} OK"
+            )
         st.caption(
-            f"Site: {selected_location} | requested {date_from_str} to {date_to_str} | "
-            f"data available: {months_with_data[0]} to {months_with_data[-1]}"
-        )
-    if missing_months:
-        shown = ", ".join(missing_months[:6])
-        if len(missing_months) > 6:
-            shown += f" … (+{len(missing_months) - 6} more)"
-        st.info(
-            f"No usable sequencing data (≥{min_coverage:,} reads) for {len(missing_months)} of {len(requested_months)} "
-            f"requested month(s): {shown}. Results for these months are missing or unreliable."
-        )
-    html = build_html_heatmap(heatmap_data)
-    n_heatmap_rows = sum(
-        1 for info in heatmap_data.values()
-        if not all(cell["status"] == "clean" for cell in info["months"].values())
-    )
-    # legend + header + rows; the colour bar needs ~270px; lower rows' tooltips open
-    # upward, so only small tables need extra room below for the top row's tooltip
-    heatmap_height = max(110 + n_heatmap_rows * 46, 270) + (30 if n_heatmap_rows >= 4 else 120)
-    components.html(html, height=heatmap_height, scrolling=True)
-    hidden = [
-        name for name, info in heatmap_data.items()
-        if all(cell["status"] == "clean" for cell in info["months"].values())
-    ]
-    if hidden:
-        st.caption(
-            f"Not shown (no mutation ≥ {detect_threshold:.1%} at any of their positions): "
-            + ", ".join(hidden)
+            f"Based on the most recent month. **Compromised** = probe differs from the circulating "
+            f"virus, or a primer mismatch in the last {three_prime_n} bases (3′ end), or 2+ primer "
+            f"mismatches. **Watch** = 1 primer mismatch elsewhere, or a minority mutation "
+            f"≥{watch_threshold:.0%}. A mutation counts once it is above {mismatch_threshold:.0%}."
         )
 
-    # ── Summary table ──────────────────────────────────────────────────────────
-    st.subheader("Summary")
-
-    summary_html, assay_verdicts = build_summary_html(
-        position_data, found, time_series, dominant_letters,
-        three_prime_n=three_prime_n,
-        min_coverage=min_coverage,
-        mismatch_threshold=mismatch_threshold,
-        watch_threshold=watch_threshold,
-    )
-
-    # verdict per assay (ddPCR) / amplicon (ARTIC)
-    icons = {"OK": "🟢", "Watch": "🟠", "Compromised": "🔴"}
-    if len(assay_verdicts) <= 6:
-        cols = st.columns(len(assay_verdicts))
-        for col, (assay, v) in zip(cols, assay_verdicts.items()):
-            with col:
-                with st.container(border=True):
-                    st.markdown(f"**{assay}** — {icons[v['status']]} {v['status']}")
-                    st.caption(v["reason"])
-    else:
-        counts = {k: sum(1 for v in assay_verdicts.values() if v["status"] == k) for k in icons}
-        st.markdown(
-            f"**{len(assay_verdicts)} assays/amplicons:** "
-            f"🔴 {counts['Compromised']} compromised · 🟠 {counts['Watch']} watch · 🟢 {counts['OK']} OK"
-        )
-    st.caption(
-        f"Based on the most recent month. **Compromised** = probe differs from the circulating "
-        f"virus, or a primer mismatch in the last {three_prime_n} bases (3′ end), or 2+ primer "
-        f"mismatches. **Watch** = 1 primer mismatch elsewhere, or a minority mutation "
-        f"≥{watch_threshold:.0%}. A mutation counts once it is above {mismatch_threshold:.0%}."
-    )
-
-    with st.expander("Details per primer/probe", expanded=True):
-        # height follows the table (+ assay header rows); popovers on the last rows open
-        # upward, so only short tables need extra room below
-        n_rows = len([r for r in found if r["Start"] is not None])
-        n_groups = len(assay_verdicts) if any(len(v["pieces"]) > 1 for v in assay_verdicts.values()) else 0
-        table_height = 50 + n_rows * 62 + n_groups * 42 + (30 if n_rows >= 5 else 170)
-        components.html(summary_html, height=table_height, scrolling=True)
+        with st.expander("Details per primer/probe", expanded=True):
+            # height follows the table (+ assay header rows); popovers on the last rows open
+            # upward, so only short tables need extra room below
+            n_rows = len([r for r in found if r["Start"] is not None])
+            n_groups = len(assay_verdicts) if any(len(v["pieces"]) > 1 for v in assay_verdicts.values()) else 0
+            table_height = 50 + n_rows * 62 + n_groups * 42 + (30 if n_rows >= 5 else 170)
+            components.html(summary_html, height=table_height, scrolling=True)
 
     # ── GenSpectrum links ──────────────────────────────────────────────────────
     st.subheader("GenSpectrum links")
