@@ -132,10 +132,6 @@ def oligo_letter_matches(oligo_letter, base):
     return base in IUPAC_BASES.get(oligo_letter, oligo_letter)
 
 
-def oligo_letter_matches(oligo_letter, base):
-    """True when the base is one of those the oligo's letter stands for."""
-    return base in IUPAC_BASES.get(oligo_letter, oligo_letter)
-
 def group_assays(results, roles, max_assay_length=300):
     """
     Put the placed pieces together into dPCR assays, by where they sit.
@@ -249,6 +245,180 @@ def assay_mutations(assay, roles, time_series, month, flag_threshold, watch_thre
             })
     return sorted(facts, key=lambda f: f["position"])
 
+
+PIN_COLOURS = {"red": "#b42318", "blue": "#1d4ed8", "grey": "#6b7480", "hollow": "#6b7480"}
+ROLE_WORDS = {"forward": "forward primer", "probe": "probe", "reverse": "reverse primer"}
+
+ASSAY_BLOCK_LEGEND_HTML = (
+    '<div style="display:flex;gap:20px;flex-wrap:wrap;font-family:sans-serif;font-size:13px;color:#333;">'
+    '<span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#b42318;margin-right:6px;"></span>'
+    "above the flag setting on a probe, or in a primer's 3′ zone</span>"
+    '<span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#1d4ed8;margin-right:6px;"></span>'
+    "above the flag setting elsewhere on a primer, or from the watch setting up</span>"
+    '<span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#6b7480;margin-right:6px;"></span>'
+    "under the watch setting</span>"
+    '<span><span style="display:inline-block;width:10px;height:10px;box-sizing:border-box;border-radius:50%;border:2px solid #6b7480;margin-right:6px;"></span>'
+    "fewer reads than the minimum</span>"
+    '<span style="color:#666;">pin height = share of reads · underline = 3′ zone · top row = reference</span>'
+    "</div>"
+)
+
+
+def describe_assay(assay, facts, roles, flag_threshold):
+    """
+    The assay's heading: the colour of its mark and one plain statement per piece.
+    A mutation counts as a difference when the piece does not match it and the
+    month has enough reads. Returns (colour or None, text).
+    """
+    counted = [f for f in facts if f["differ"] > 0 and f["colour"] != "hollow"]
+    colour = next((c for c in ("red", "blue", "grey") if any(f["colour"] == c for f in counted)), None)
+    parts = []
+    for piece in assay["pieces"]:
+        mine = [f for f in counted if f["piece"] == piece["Name"]]
+        word = ROLE_WORDS[roles[piece["Name"]]]
+        if not mine:
+            parts.append(f"{word}: none")
+        elif len(mine) == 1 and mine[0]["differ"] <= flag_threshold:
+            parts.append(f"{word}: 1 base differs in {mine[0]['differ']:.0%} of reads")
+        else:
+            parts.append(f"{word}: {len(mine)} base{'' if len(mine) == 1 else 's'} differ{'s' if len(mine) == 1 else ''}")
+    return colour, " · ".join(parts)
+
+
+def build_assay_block_html(assay, facts, roles, reference, month, three_prime_n, flag_threshold):
+    """
+    Draw one dPCR assay letter by letter: the reference on top, the pieces as
+    boxes under it on the genome's strand, a pin above every listed mutation,
+    and a table of the mutations. Returns (html, height in px for the frame).
+    """
+    start, end = assay["start"], assay["end"]
+    n = end - start + 1
+    month_label = datetime.strptime(month, "%Y-%m").strftime("%B %Y")
+
+    def centre(position):
+        return f"{(position - start + 0.5) / n * 100:.3f}%"
+
+    # pins: a stem, a head, and a label beside the head
+    pins = []
+    for i, fact in enumerate(facts):
+        colour = PIN_COLOURS[fact["colour"]]
+        height = 16 + round(fact["share"] * 72)
+        hollow = fact["colour"] == "hollow"
+        nearby = i + 1 < len(facts) and facts[i + 1]["position"] - fact["position"] <= 12
+        to_left = nearby or (fact["position"] - start) > n * 0.8
+        label_side = "right:calc(100% - {c} + 12px);text-align:right" if to_left else "left:calc({c} + 12px)"
+        pins.append(
+            f'<div style="position:absolute;left:{centre(fact["position"])};bottom:0;width:0;height:{height}px;'
+            f'border-left:2px {"dashed" if hollow else "solid"} {colour};margin-left:-1px;"></div>'
+            f'<div style="position:absolute;left:{centre(fact["position"])};bottom:{height - 2}px;width:12px;height:12px;'
+            f'margin-left:-6px;box-sizing:border-box;border-radius:50%;'
+            f'{"background:#fff;border:2px solid " + colour if hollow else "background:" + colour};"></div>'
+            f'<div style="position:absolute;{label_side.format(c=centre(fact["position"]))};bottom:{height - 4}px;'
+            f'font-size:12px;line-height:16px;font-weight:600;color:{colour};white-space:nowrap;">'
+            f'{fact["mutation"]} · {fact["share"]:.0%}</div>'
+        )
+
+    # ruler: the first and last position, and every tenth
+    ticks = []
+    for position in range(start, end + 1):
+        if position in (start, end) or (position % 10 == 0 and position - start > 3 and end - position > 3):
+            ticks.append(
+                f'<div style="position:absolute;left:{centre(position)};top:0;transform:translateX(-50%);'
+                f'font-size:11px;color:#666;">{position:,}</div>'
+                f'<div style="position:absolute;left:{centre(position)};top:16px;width:1px;height:6px;background:#888;"></div>'
+            )
+
+    grid = f"display:grid;grid-template-columns:repeat({n},minmax(0,1fr));"
+    letter = "text-align:center;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;"
+    reference_row = "".join(
+        f'<span style="{letter}line-height:22px;color:#777;">{reference[position - 1]}</span>'
+        for position in range(start, end + 1)
+    )
+
+    by_position = {f["position"]: f for f in facts}
+    boxes, labels = [], []
+    for piece in assay["pieces"]:
+        role = roles[piece["Name"]]
+        zone = set() if role == "probe" else get_3prime_positions(
+            piece["Start"], piece["End"], piece["Strand"], n_bases=three_prime_n
+        )
+        cells = []
+        for position in range(piece["Start"], piece["End"] + 1):
+            style = f"{letter}line-height:24px;color:#1c2024;"
+            fact = by_position.get(position)
+            if fact and fact["colour"] == "hollow":
+                style += "box-shadow:inset 0 0 0 2px #6b7480;border-radius:3px;font-weight:700;"
+            elif fact:
+                style += f"background:{PIN_COLOURS[fact['colour']]};color:#fff;border-radius:3px;font-weight:700;"
+            if position in zone:
+                style += "border-bottom:2px solid #1c2024;"
+            cells.append(f'<span style="{style}">{piece.get("PrimerLetters", {}).get(position, "?")}</span>')
+        span = f"grid-column:{piece['Start'] - start + 1} / {piece['End'] - start + 2};"
+        boxes.append(
+            f'<div style="{span}display:grid;grid-template-columns:repeat({piece["End"] - piece["Start"] + 1},minmax(0,1fr));'
+            f'background:#e8edf5;border-radius:4px;">{"".join(cells)}</div>'
+        )
+        arrow = "5′ → 3′" if piece["Strand"] == "+" else "3′ ← 5′"
+        labels.append(
+            f'<div style="{span}font-size:12px;color:#1c2024;white-space:nowrap;overflow:visible;">'
+            f'<b>{piece["Name"]}</b> <span style="color:#666;">· {ROLE_WORDS[role]} · '
+            f'{piece["Start"]:,}–{piece["End"]:,} · {arrow}</span></div>'
+        )
+
+    rows = []
+    for fact in sorted(facts, key=lambda f: -f["share"]):
+        colour = PIN_COLOURS[fact["colour"]]
+        on = f'{fact["piece"]} · {ROLE_WORDS[fact["role"]]}'
+        if fact["matched"]:
+            on += " · carries this letter"
+        base = f'{fact["base"]} of {fact["length"]}' + (" · 3′ zone" if fact["in_3prime_zone"] else "")
+        rows.append(
+            f'<tr><td style="font-weight:600;color:{colour};">{fact["mutation"]}</td><td>{on}</td><td>{base}</td>'
+            f'<td style="text-align:right;font-weight:600;">{fact["share"]:.0%}</td>'
+            f'<td style="text-align:right;">{fact["reads"]:,}</td></tr>'
+        )
+    if rows:
+        table = (
+            '<table class="ab-table"><thead><tr><th>Mutation</th><th>On</th><th>Base</th>'
+            f'<th style="text-align:right;">Share, {month_label}</th><th style="text-align:right;">Reads</th></tr></thead>'
+            f'<tbody>{"".join(rows)}</tbody></table>'
+        )
+    else:
+        table = '<p style="margin:0;font-size:13px;color:#666;">No listed mutation on this assay.</p>'
+
+    colour, said = describe_assay(assay, facts, roles, flag_threshold)
+    if colour:
+        mark = f'<span style="display:inline-block;width:14px;height:14px;border-radius:4px;background:{PIN_COLOURS[colour]};"></span>'
+    else:
+        mark = '<span style="display:inline-block;width:14px;height:14px;box-sizing:border-box;border-radius:4px;border:2px solid #b5bcc6;"></span>'
+
+    html = f"""
+<style>
+.ab{{font-family:sans-serif;color:#1c2024;}}
+.ab-table{{border-collapse:collapse;width:100%;font-size:13px;margin-top:14px;}}
+.ab-table th{{text-align:left;padding:7px 12px;color:#666;font-weight:500;font-size:12px;border-bottom:1px solid #1c2024;}}
+.ab-table td{{padding:7px 12px;border-bottom:1px solid #e5e5e5;}}
+</style>
+<div class="ab">
+  <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px;">
+    <span style="font-size:18px;font-weight:600;">{assay["name"]}</span>{mark}
+    <span style="font-size:13px;">{said}</span>
+    <span style="margin-left:auto;font-size:13px;color:#666;">{start:,}–{end:,} · {n} bases</span>
+  </div>
+  <div style="overflow-x:auto;">
+    <div style="min-width:{n * 13}px;padding:0 20px;">
+      <div style="position:relative;height:116px;">{"".join(pins)}</div>
+      <div style="position:relative;height:24px;border-top:1px solid #d9dee5;">{"".join(ticks)}</div>
+      <div style="{grid}margin-top:2px;">{reference_row}</div>
+      <div style="{grid}margin-top:4px;">{"".join(boxes)}</div>
+      <div style="{grid}margin-top:6px;">{"".join(labels)}</div>
+    </div>
+  </div>
+  {table}
+</div>
+"""
+    height = 256 + (44 + 34 * len(rows) if rows else 30)
+    return html, height
 
 
 STATUS_RANK = {"OK": 0, "Watch": 1, "Compromised": 2}
@@ -1688,6 +1858,25 @@ def app():
         time_series, found, dominant_letters, threshold=mismatch_threshold,
         min_coverage=min_coverage,
     )
+
+    # ── dPCR assays, letter by letter ───────────────────────────────────────────
+    if upload_kind == "dpcr":
+        assays = group_assays(found, roles)
+        shown_month = latest_month_with_data(time_series, min_coverage)
+        if assays and shown_month:
+            st.subheader("Each assay, letter by letter")
+            st.markdown(ASSAY_BLOCK_LEGEND_HTML, unsafe_allow_html=True)
+            for assay in assays:
+                facts = assay_mutations(
+                    assay, roles, time_series, shown_month, mismatch_threshold,
+                    watch_threshold, three_prime_n, min_coverage,
+                )
+                block_html, block_height = build_assay_block_html(
+                    assay, facts, roles, reference, shown_month, three_prime_n,
+                    mismatch_threshold,
+                )
+                components.html(block_html, height=block_height, scrolling=True)
+
     st.subheader("Mutation prevalence over time")
 
     # Which requested months actually have data? (zero-coverage months are dropped)

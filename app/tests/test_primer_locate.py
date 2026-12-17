@@ -8,6 +8,8 @@ from Bio.Seq import Seq
 
 from subpages.primer_probe_checker import (
     align_primer_to_reference,
+    build_assay_block_html,
+    describe_assay,
     assay_mutations,
     group_assays,
     latest_month_with_data,
@@ -393,3 +395,42 @@ class TestAssayMutations:
         at_30 = self._facts(_series(C28311T=0.3), pieces)["C28311T"]
         assert at_100["matched"] and at_100["differ"] == 0.0 and at_100["colour"] == "grey"
         assert at_30["differ"] == pytest.approx(0.7) and at_30["colour"] == "red"
+
+
+class TestAssayBlock:
+    @staticmethod
+    def _n1(series):
+        pieces = _cdc_pieces()
+        roles = assign_roles(pieces)
+        assay = group_assays(pieces, roles)[0]
+        facts = assay_mutations(assay, roles, series, "2026-11", 0.5, 0.2, 5, 1000)
+        return assay, facts, roles
+
+    def test_heading_says_what_differs_per_piece(self):
+        assay, facts, roles = self._n1(_series(C28311T=1.0, T28297C=0.64))
+        assert describe_assay(assay, facts, roles, 0.5) == (
+            "red", "forward primer: 1 base differs · probe: 1 base differs · reverse primer: none")
+
+    def test_heading_gives_the_share_for_one_mutation_under_the_flag_setting(self):
+        assay, facts, roles = self._n1(_series(T28297C=0.12))
+        assert describe_assay(assay, facts, roles, 0.5) == (
+            "grey", "forward primer: 1 base differs in 12% of reads · probe: none · reverse primer: none")
+
+    def test_heading_does_not_count_a_month_with_too_few_reads(self):
+        assay, facts, roles = self._n1(_series(C28311T=(1.0, 640)))
+        assert describe_assay(assay, facts, roles, 0.5) == (
+            None, "forward primer: none · probe: none · reverse primer: none")
+
+    def test_block_holds_the_pieces_the_mutations_and_the_month(self, reference):
+        assay, facts, roles = self._n1(_series(C28311T=1.0, T28297C=0.64))
+        html, height = build_assay_block_html(assay, facts, roles, reference, "2026-11", 5, 0.5)
+        for text in ("N1-F", "N1-P", "N1-R", "C28311T", "T28297C", "November 2026",
+                     "28,287–28,358 · 72 bases", "3 of 24", "11 of 20"):
+            assert text in html, text
+        assert height == 256 + 44 + 34 * 2
+
+    def test_block_without_mutations(self, reference):
+        assay, facts, roles = self._n1({})
+        html, height = build_assay_block_html(assay, facts, roles, reference, "2026-11", 5, 0.5)
+        assert "No listed mutation on this assay." in html
+        assert height == 256 + 30
