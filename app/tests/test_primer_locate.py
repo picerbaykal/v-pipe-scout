@@ -20,6 +20,8 @@ from subpages.primer_probe_checker import (
     assay_mutations,
     group_assays,
     latest_month_with_data,
+    month_option_label,
+    months_with_enough_reads,
     assign_roles,
     describe_upload,
     build_primer_heatmap_data,
@@ -345,6 +347,37 @@ class TestLatestMonth:
 
     def test_none_when_no_month_has_enough(self):
         assert latest_month_with_data(_series(C28311T=(1.0, 200)), 1000) is None
+
+
+class TestMonthPicker:
+    def test_months_with_enough_reads_oldest_first(self):
+        series = {"C28311T": {
+            "2026-11": {"proportion": 1.0, "coverage": 4000, "count": 4000},
+            "2026-09": {"proportion": 1.0, "coverage": 800, "count": 800},
+            "2026-10": {"proportion": 1.0, "coverage": 5000, "count": 5000},
+            "2026-12": {"proportion": 0.0, "coverage": 0, "count": 0}}}
+        assert months_with_enough_reads(series, 1000) == ["2026-10", "2026-11"]
+        assert months_with_enough_reads(series, 500) == ["2026-09", "2026-10", "2026-11"]
+        assert months_with_enough_reads({}, 1000) == []
+
+    def test_a_whole_month_is_named_alone(self):
+        from datetime import date
+        assert month_option_label("2026-10") == "Oct 2026"
+        assert month_option_label("2026-10", date(2026, 3, 20), date(2026, 11, 15)) == "Oct 2026"
+        assert month_option_label("2026-11", None, date(2026, 11, 30)) == "Nov 2026"
+
+    def test_a_month_the_data_ends_in(self):
+        from datetime import date
+        assert month_option_label("2026-11", date(2026, 3, 20), date(2026, 11, 15)) == "Nov 2026, to 15 Nov"
+
+    def test_a_month_the_data_begins_in(self):
+        from datetime import date
+        assert month_option_label("2026-03", date(2026, 3, 20), date(2026, 11, 15)) == "Mar 2026, from 20 Mar"
+        assert month_option_label("2026-03", date(2026, 3, 1), None) == "Mar 2026"
+
+    def test_data_begins_and_ends_in_the_same_month(self):
+        from datetime import date
+        assert month_option_label("2026-03", date(2026, 3, 20), date(2026, 3, 27)) == "Mar 2026, 20 to 27 Mar"
 
 
 class TestAssayMutations:

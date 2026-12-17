@@ -173,15 +173,39 @@ def group_assays(results, roles, max_assay_length=300):
         })
     return assays
 
-def latest_month_with_data(time_series, min_coverage):
-    """The latest month in which a listed position has at least min_coverage reads, or None."""
-    months = sorted({
+def months_with_enough_reads(time_series, min_coverage):
+    """The months in which a listed position has at least min_coverage reads, oldest first."""
+    return sorted({
         month
         for per_month in time_series.values()
         for month, cell in per_month.items()
         if cell.get("coverage", 0) >= min_coverage
     })
+
+def latest_month_with_data(time_series, min_coverage):
+    """The latest month in which a listed position has at least min_coverage reads, or None."""
+    months = months_with_enough_reads(time_series, min_coverage)
     return months[-1] if months else None
+
+def month_option_label(month, first_day=None, last_day=None):
+    """
+    The name of a month ("2026-11") for the month picker: "Nov 2026". When the
+    data covers only a part of it, the covered days are added: "Nov 2026, to 15 Nov",
+    "Mar 2026, from 20 Mar". first_day and last_day are the first and the last day
+    with data (dates), or None when not known.
+    """
+    start = datetime.strptime(month, "%Y-%m").date()
+    end = (start + relativedelta(months=1)) - timedelta(days=1)
+    label = f"{start:%b %Y}"
+    begins_late = first_day is not None and start < first_day <= end
+    ends_early = last_day is not None and start <= last_day < end
+    if begins_late and ends_early:
+        return f"{label}, {first_day.day} to {last_day.day} {last_day:%b}"
+    if begins_late:
+        return f"{label}, from {first_day.day} {first_day:%b}"
+    if ends_early:
+        return f"{label}, to {last_day.day} {last_day:%b}"
+    return label
 
 def pin_colour(differ, reads, role, in_3prime_zone, flag_threshold, watch_threshold, min_coverage):
     """
@@ -378,7 +402,7 @@ ASSAY_BLOCK_LEGEND_HTML = (
     "under the watch setting</span>"
     '<span><span style="display:inline-block;width:10px;height:10px;box-sizing:border-box;border-radius:50%;border:2px solid #6b7480;margin-right:6px;"></span>'
     "fewer reads than the minimum</span>"
-    '<span style="color:#666;">pin = the latest month · underline = 3′ zone · top row = reference · '
+    '<span style="color:#666;">pin = the month shown · underline = 3′ zone · top row = reference · '
     "rows below = % of reads differing at that base, month by month, a dot = under the detect setting</span>"
     "</div>"
 )
@@ -851,16 +875,21 @@ def fetch_locations_list():
         return [], str(e)
 
 @st.cache_data(ttl=3600)
-def fetch_sampling_date_range():
+def fetch_sampling_date_range(location=None):
     """
-    The first and the last sampling date on the data server, as two dates.
+    The first and the last sampling date on the data server, as two dates;
+    location=None means all sites.
     (None, None) when the server cannot be asked; the page then falls back to today.
     """
+    params = {"fields": "samplingDate"}
+    if location:
+        params["locationName"] = location
+
     async def _fetch():
         async with aiohttp.ClientSession() as session:
             async with session.get(
                 f"{get_wiseloculus_url()}/sample/aggregated",
-                params={"fields": "samplingDate"},
+                params=params,
                 headers={"accept": "application/json"}
             ) as response:
                 if response.status != 200:
@@ -2126,14 +2155,29 @@ def app():
     assay_blocks_shown = False
     if upload_kind == "dpcr":
         assays = group_assays(found, roles)
-        shown_month = latest_month_with_data(time_series, min_coverage)
-        if assays and shown_month:
+        months_to_pick = months_with_enough_reads(time_series, min_coverage)
+        if assays and months_to_pick:
             assay_blocks_shown = True
             st.subheader("Each assay, letter by letter")
+            # the pins show one month; the user picks it, the latest is the default
+            site_first, site_last = fetch_sampling_date_range(location_filter)
+            last_day = min(site_last, date_to) if site_last else date_to
+            if st.session_state.get("ppc_month_shown") not in months_to_pick:
+                st.session_state.pop("ppc_month_shown", None)
+            shown_month = st.radio(
+                "Month shown",
+                months_to_pick,
+                index=len(months_to_pick) - 1,
+                format_func=lambda m: month_option_label(m, site_first, last_day),
+                horizontal=True,
+                key="ppc_month_shown",
+                help=f"Months in the chosen dates with at least {min_coverage:,} reads. "
+                     "The pins, the heading and the table show this month; the rows show every month.",
+            )
             st.caption(
-                f"{datetime.strptime(shown_month, '%Y-%m').strftime('%B %Y')}, the latest month "
-                f"with at least {min_coverage:,} reads · {selected_location} · one pin per position "
-                f"where at least {detect_threshold:.1%} of the reads differ from the primer or probe"
+                f"{month_option_label(shown_month, site_first, last_day)} · {selected_location} · "
+                f"one pin per position where at least {detect_threshold:.1%} of the reads differ "
+                f"from the primer or probe"
             )
             st.markdown(ASSAY_BLOCK_LEGEND_HTML, unsafe_allow_html=True)
             all_months = months_with_reads_until_last(time_series)
