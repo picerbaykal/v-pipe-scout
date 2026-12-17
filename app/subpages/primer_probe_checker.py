@@ -183,6 +183,23 @@ def latest_month_with_data(time_series, min_coverage):
     })
     return months[-1] if months else None
 
+def pin_colour(differ, reads, role, in_3prime_zone, flag_threshold, watch_threshold, min_coverage):
+    """
+    The colour of a pin, from the share of reads the piece does not match:
+      "hollow" fewer reads than min_coverage
+      "red"    above the flag threshold, on a probe or in a primer's 3' zone
+      "blue"   above the flag threshold elsewhere, or at least the watch threshold
+      "grey"   under the watch threshold
+    """
+    if reads < min_coverage:
+        return "hollow"
+    if differ > flag_threshold and (role == "probe" or in_3prime_zone):
+        return "red"
+    if differ > flag_threshold or differ >= watch_threshold:
+        return "blue"
+    return "grey"
+
+
 def assay_mutations(assay, roles, time_series, month, flag_threshold, watch_threshold,
                     three_prime_n, min_coverage):
     """
@@ -191,16 +208,14 @@ def assay_mutations(assay, roles, time_series, month, flag_threshold, watch_thre
 
       mutation, position, piece, role, base (1-based, counted from the piece's
       5' end), length, in_3prime_zone, share, reads,
-      matched: the piece's own letter stands for the mutated letter,
-      differ:  share of reads whose letter the piece does not stand for,
-      colour:  "hollow" fewer reads than min_coverage
-               "red"    differ above the flag threshold, on a probe or in a primer's 3' zone
-               "blue"   differ above the flag threshold elsewhere, or at least the watch threshold
-               "grey"   differ under the watch threshold
+      matched:           the piece's own letter stands for the mutated letter,
+      reference_matched: the piece's own letter stands for the reference letter,
+      differ:            share of reads whose letter the piece does not stand for,
+      colour:            see pin_colour.
 
     When the piece carries the mutated letter and not the reference letter
     (an updated primer), differ is taken as 1 - share: other letters at that
-    position are not counted.
+    position are not counted here (merge_by_position counts them).
     """
     facts = []
     for mutation, per_month in time_series.items():
@@ -223,27 +238,131 @@ def assay_mutations(assay, roles, time_series, month, flag_threshold, watch_thre
             )
             piece_letter = piece.get("PrimerLetters", {}).get(position, ref_letter)
             matched = oligo_letter_matches(piece_letter, alt_letter)
-            if not matched:
+            reference_matched = oligo_letter_matches(piece_letter, ref_letter)
+            if reads == 0:
+                differ = 0.0  # no reads that month: nothing can be said
+            elif not matched:
                 differ = share
-            elif oligo_letter_matches(piece_letter, ref_letter):
+            elif reference_matched:
                 differ = 0.0
             else:
                 differ = 1.0 - share
-            if reads < min_coverage:
-                colour = "hollow"
-            elif differ > flag_threshold and (role == "probe" or in_zone):
-                colour = "red"
-            elif differ > flag_threshold or differ >= watch_threshold:
-                colour = "blue"
-            else:
-                colour = "grey"
             facts.append({
                 "mutation": mutation, "position": position, "piece": piece["Name"],
                 "role": role, "base": base, "length": length,
                 "in_3prime_zone": in_zone, "share": share, "reads": reads,
-                "matched": matched, "differ": differ, "colour": colour,
+                "matched": matched, "reference_matched": reference_matched, "differ": differ,
+                "colour": pin_colour(differ, reads, role, in_zone, flag_threshold,
+                                     watch_threshold, min_coverage),
             })
     return sorted(facts, key=lambda f: f["position"])
+
+
+def merge_by_position(facts, flag_threshold, watch_threshold, min_coverage):
+    """
+    One entry per position, from the per-mutation facts of assay_mutations.
+
+    Several mutations can sit at one position (G29229C, G29229A, G29229T). What
+    matters to the piece is the share of reads that do not have a letter it
+    stands for, so their shares are added. Returns, in genome order, dicts with
+    position, label ("G29229C" or "G29229C/A/T"), mutations, piece, role, base,
+    length, in_3prime_zone, share (all listed mutations), differ, reads, colour.
+    """
+    by_position = {}
+    for fact in facts:
+        by_position.setdefault(fact["position"], []).append(fact)
+    merged = []
+    for position, group in sorted(by_position.items()):
+        group = sorted(group, key=lambda f: -f["share"])
+        first = group[0]
+        listed = sum(f["share"] for f in group)
+        reads = max(f["reads"] for f in group)
+        differ = sum(f["share"] for f in group if not f["matched"])
+        if not first["reference_matched"] and reads > 0:
+            differ += max(0.0, 1.0 - listed)
+        differ = min(1.0, differ)
+        if len(group) == 1:
+            label = first["mutation"]
+        else:
+            label = f"{first['mutation'][0]}{position}" + "/".join(f["mutation"][-1] for f in group)
+        merged.append({
+            "position": position, "label": label,
+            "mutations": [f["mutation"] for f in group],
+            "piece": first["piece"], "role": first["role"], "base": first["base"],
+            "length": first["length"], "in_3prime_zone": first["in_3prime_zone"],
+            "share": listed, "differ": differ, "reads": reads,
+            "colour": pin_colour(differ, reads, first["role"], first["in_3prime_zone"],
+                                 flag_threshold, watch_threshold, min_coverage),
+        })
+    return merged
+
+
+def assay_history(assay, roles, time_series, months, flag_threshold, watch_threshold,
+                  three_prime_n, min_coverage):
+    """
+    The assay's positions month by month, newest first:
+    [(month, {position: entry of merge_by_position})].
+    """
+    history = []
+    for month in sorted(months, reverse=True):
+        facts = assay_mutations(assay, roles, time_series, month, flag_threshold,
+                                watch_threshold, three_prime_n, min_coverage)
+        merged = merge_by_position(facts, flag_threshold, watch_threshold, min_coverage)
+        history.append((month, {entry["position"]: entry for entry in merged}))
+    return history
+
+
+def format_share(share):
+    """48% · 3.0% · <0.1% · 0%: one decimal under 10 %, so small shares stay apart."""
+    if share >= 0.0995:
+        return f"{share:.0%}"
+    if share >= 0.001:
+        return f"{share:.1%}"
+    return "<0.1%" if share > 0 else "0%"
+
+
+def variants_carrying(mutation, lineage_substitutions, tracked):
+    """
+    Which officially tracked variants carry a mutation, and how many lineages in all.
+    lineage_substitutions: {lineage: set of nucleotide substitutions}.
+    Returns (tracked variants carrying it, lineages carrying it, lineages in all).
+    """
+    carrying = [name for name in tracked if mutation in lineage_substitutions.get(name, ())]
+    count = sum(1 for substitutions in lineage_substitutions.values() if mutation in substitutions)
+    return carrying, count, len(lineage_substitutions)
+
+
+@st.cache_data(ttl=3600)
+def load_variant_texts(mutations_tuple):
+    """
+    For each mutation, one line for the block's table, from the two local files:
+    the lineage definitions (pango_summary.json) and the officially tracked list.
+    Returns {} when a file cannot be read, and the column is then left out.
+    """
+    import json
+    import yaml
+    try:
+        from api.pango_loader import get_pango_summary_path
+        with open(get_pango_summary_path()) as handle:
+            summary = json.load(handle)
+        lineage_substitutions = {
+            lineage: set(info.get("nucSubstitutions", [])) for lineage, info in summary.items()
+        }
+        config = os.path.join(os.path.dirname(__file__), "..", "config", "officially_tracked.yaml")
+        with open(config) as handle:
+            tracked = list((yaml.safe_load(handle) or {}).get("officially_tracked") or [])
+    except Exception as error:
+        logger.warning(f"variants column left out: {error}")
+        return {}
+    texts = {}
+    for mutation in mutations_tuple:
+        carrying, count, total = variants_carrying(mutation, lineage_substitutions, tracked)
+        if tracked and len(carrying) == len(tracked):
+            names = f"all {len(tracked)}"
+        else:
+            names = ", ".join(carrying) or "none"
+        texts[mutation] = f"{names} · {count:,} of {total:,} lineages"
+    return texts
 
 
 PIN_COLOURS = {"red": "#b42318", "blue": "#1d4ed8", "grey": "#6b7480", "hollow": "#6b7480"}
@@ -259,63 +378,79 @@ ASSAY_BLOCK_LEGEND_HTML = (
     "under the watch setting</span>"
     '<span><span style="display:inline-block;width:10px;height:10px;box-sizing:border-box;border-radius:50%;border:2px solid #6b7480;margin-right:6px;"></span>'
     "fewer reads than the minimum</span>"
-    '<span style="color:#666;">pin height = share of reads · underline = 3′ zone · top row = reference</span>'
+    '<span style="color:#666;">pin = the latest month · underline = 3′ zone · top row = reference · '
+    "rows below = % of reads differing at that base, month by month, a dot = under the detect setting</span>"
     "</div>"
 )
 
 
-def describe_assay(assay, facts, roles, flag_threshold):
+def describe_assay(assay, pins, roles, flag_threshold):
     """
     The assay's heading: the colour of its mark and one plain statement per piece.
-    A mutation counts as a difference when the piece does not match it and the
-    month has enough reads. Returns (colour or None, text).
+    pins: the positions that got a pin (entries of merge_by_position). A position
+    with fewer reads than the minimum is not counted. Returns (colour or None, text).
     """
-    counted = [f for f in facts if f["differ"] > 0 and f["colour"] != "hollow"]
-    colour = next((c for c in ("red", "blue", "grey") if any(f["colour"] == c for f in counted)), None)
+    counted = [p for p in pins if p["colour"] != "hollow"]
+    colour = next((c for c in ("red", "blue", "grey") if any(p["colour"] == c for p in counted)), None)
     parts = []
     for piece in assay["pieces"]:
-        mine = [f for f in counted if f["piece"] == piece["Name"]]
+        mine = [p for p in counted if p["piece"] == piece["Name"]]
         word = ROLE_WORDS[roles[piece["Name"]]]
         if not mine:
             parts.append(f"{word}: none")
         elif len(mine) == 1 and mine[0]["differ"] <= flag_threshold:
-            parts.append(f"{word}: 1 base differs in {mine[0]['differ']:.0%} of reads")
+            parts.append(f"{word}: 1 base differs in {format_share(mine[0]['differ'])} of reads")
+        elif len(mine) == 1:
+            parts.append(f"{word}: 1 base differs")
         else:
-            parts.append(f"{word}: {len(mine)} base{'' if len(mine) == 1 else 's'} differ{'s' if len(mine) == 1 else ''}")
+            parts.append(f"{word}: {len(mine)} bases differ")
     return colour, " · ".join(parts)
 
 
-def build_assay_block_html(assay, facts, roles, reference, month, three_prime_n, flag_threshold):
+def build_assay_block_html(assay, positions, facts, history, roles, reference, month,
+                           three_prime_n, flag_threshold, detect_threshold, variants=None):
     """
-    Draw one dPCR assay letter by letter: the reference on top, the pieces as
-    boxes under it on the genome's strand, a pin above every listed mutation,
-    and a table of the mutations. Returns (html, height in px for the frame).
+    Draw one dPCR assay letter by letter.
+
+    Top to bottom: the heading; a pin above every position where at least
+    detect_threshold of the reads differ from the piece in `month`; the
+    reference; the pieces as boxes on the genome's strand; one row per month of
+    `history` with the share at each position that reached detect_threshold in
+    any month; a table of the mutations behind the pins; and the mutations that
+    got no pin, named in one line.
+    positions: merge_by_position for `month`. facts: assay_mutations for `month`.
+    variants: {mutation: text} for a last table column, or None.
+    Returns (html, height in px for the frame).
     """
     start, end = assay["start"], assay["end"]
     n = end - start + 1
     month_label = datetime.strptime(month, "%Y-%m").strftime("%B %Y")
+    gutter = 72
 
     def centre(position):
         return f"{(position - start + 0.5) / n * 100:.3f}%"
 
+    pins_shown = [p for p in positions if p["differ"] >= detect_threshold]
+    pinned = {p["position"] for p in pins_shown}
+
     # pins: a stem, a head, and a label beside the head
     pins = []
-    for i, fact in enumerate(facts):
-        colour = PIN_COLOURS[fact["colour"]]
-        height = 16 + round(fact["share"] * 72)
-        hollow = fact["colour"] == "hollow"
-        nearby = i + 1 < len(facts) and facts[i + 1]["position"] - fact["position"] <= 12
-        to_left = nearby or (fact["position"] - start) > n * 0.8
+    for i, pin in enumerate(pins_shown):
+        colour = PIN_COLOURS[pin["colour"]]
+        height = 16 + round(pin["differ"] * 72)
+        hollow = pin["colour"] == "hollow"
+        nearby = i + 1 < len(pins_shown) and pins_shown[i + 1]["position"] - pin["position"] <= 12
+        to_left = nearby or (pin["position"] - start) > n * 0.8
         label_side = "right:calc(100% - {c} + 12px);text-align:right" if to_left else "left:calc({c} + 12px)"
         pins.append(
-            f'<div style="position:absolute;left:{centre(fact["position"])};bottom:0;width:0;height:{height}px;'
+            f'<div style="position:absolute;left:{centre(pin["position"])};bottom:0;width:0;height:{height}px;'
             f'border-left:2px {"dashed" if hollow else "solid"} {colour};margin-left:-1px;"></div>'
-            f'<div style="position:absolute;left:{centre(fact["position"])};bottom:{height - 2}px;width:12px;height:12px;'
+            f'<div style="position:absolute;left:{centre(pin["position"])};bottom:{height - 2}px;width:12px;height:12px;'
             f'margin-left:-6px;box-sizing:border-box;border-radius:50%;'
             f'{"background:#fff;border:2px solid " + colour if hollow else "background:" + colour};"></div>'
-            f'<div style="position:absolute;{label_side.format(c=centre(fact["position"]))};bottom:{height - 4}px;'
+            f'<div style="position:absolute;{label_side.format(c=centre(pin["position"]))};bottom:{height - 4}px;'
             f'font-size:12px;line-height:16px;font-weight:600;color:{colour};white-space:nowrap;">'
-            f'{fact["mutation"]} · {fact["share"]:.0%}</div>'
+            f'{pin["label"]} · {format_share(pin["differ"])}</div>'
         )
 
     # ruler: the first and last position, and every tenth
@@ -335,7 +470,7 @@ def build_assay_block_html(assay, facts, roles, reference, month, three_prime_n,
         for position in range(start, end + 1)
     )
 
-    by_position = {f["position"]: f for f in facts}
+    by_position = {p["position"]: p for p in pins_shown}
     boxes, labels = [], []
     for piece in assay["pieces"]:
         role = roles[piece["Name"]]
@@ -345,11 +480,11 @@ def build_assay_block_html(assay, facts, roles, reference, month, three_prime_n,
         cells = []
         for position in range(piece["Start"], piece["End"] + 1):
             style = f"{letter}line-height:24px;color:#1c2024;"
-            fact = by_position.get(position)
-            if fact and fact["colour"] == "hollow":
+            pin = by_position.get(position)
+            if pin and pin["colour"] == "hollow":
                 style += "box-shadow:inset 0 0 0 2px #6b7480;border-radius:3px;font-weight:700;"
-            elif fact:
-                style += f"background:{PIN_COLOURS[fact['colour']]};color:#fff;border-radius:3px;font-weight:700;"
+            elif pin:
+                style += f"background:{PIN_COLOURS[pin['colour']]};color:#fff;border-radius:3px;font-weight:700;"
             if position in zone:
                 style += "border-bottom:2px solid #1c2024;"
             cells.append(f'<span style="{style}">{piece.get("PrimerLetters", {}).get(position, "?")}</span>')
@@ -365,28 +500,92 @@ def build_assay_block_html(assay, facts, roles, reference, month, three_prime_n,
             f'{piece["Start"]:,}–{piece["End"]:,} · {arrow}</span></div>'
         )
 
+    # month rows: a column for every position that reached the detect setting in any month
+    def tint(share):
+        for limit, background, text in ((0.10, "#eef1f5", "#1c2024"), (0.25, "#d5dbe4", "#1c2024"),
+                                        (0.50, "#aab4c3", "#1c2024"), (0.75, "#6b7a90", "#fff")):
+            if share < limit:
+                return background, text
+        return "#3b4759", "#fff"
+
+    columns = sorted({
+        position for _, entries in history for position, entry in entries.items()
+        if entry["differ"] >= detect_threshold
+    })
+    month_rows = []
+    for row_month, entries in history:
+        row_label = datetime.strptime(row_month, "%Y-%m").strftime("%b %Y")
+        weight = "700" if row_month == month else "400"
+        label_html = (
+            f'<div style="position:absolute;left:-{gutter}px;top:0;width:{gutter - 12}px;line-height:20px;'
+            f'font-size:12px;color:#1c2024;font-weight:{weight};white-space:nowrap;">{row_label}</div>'
+        )
+        most_reads = max((entry["reads"] for entry in entries.values()), default=0)
+        if most_reads == 0:
+            body = ('<div style="position:absolute;left:0;right:0;top:2px;height:16px;background:#eceef1;'
+                    'border-radius:3px;font-size:11px;line-height:16px;text-align:center;color:#666;'
+                    'font-style:italic;">no reads</div>')
+        else:
+            cells = []
+            for position in columns:
+                entry = entries.get(position)
+                place = f"position:absolute;left:{centre(position)};top:2px;width:30px;margin-left:-15px;height:16px;line-height:16px;text-align:center;font-size:11px;"
+                if entry is None or entry["differ"] < detect_threshold:
+                    cells.append(f'<div style="{place}color:#888;">·</div>')
+                    continue
+                background, text = tint(entry["differ"])
+                number = format_share(entry["differ"]).rstrip("%")
+                few = entry["reads"] < most_reads and entry["colour"] == "hollow"
+                cells.append(
+                    f'<div title="{entry["label"]} · {row_label} · {format_share(entry["differ"])} of {entry["reads"]:,} reads" '
+                    f'style="{place}font-weight:700;border-radius:3px;background:{background};color:{text};'
+                    f'{"outline:1px dashed #6b7480;" if few else ""}">{number}</div>'
+                )
+            body = "".join(cells)
+        month_rows.append(f'<div style="position:relative;height:20px;">{label_html}{body}</div>')
+    guides = "".join(
+        f'<div style="position:absolute;left:{centre(position)};top:0;bottom:0;width:1px;background:#e3e7ee;"></div>'
+        for position in columns
+    )
+
+    # table: the mutations behind the pins
     rows = []
-    for fact in sorted(facts, key=lambda f: -f["share"]):
-        colour = PIN_COLOURS[fact["colour"]]
+    for fact in sorted((f for f in facts if f["position"] in pinned), key=lambda f: -f["share"]):
+        colour = PIN_COLOURS[next(p["colour"] for p in pins_shown if p["position"] == fact["position"])]
         on = f'{fact["piece"]} · {ROLE_WORDS[fact["role"]]}'
         if fact["matched"]:
             on += " · carries this letter"
         base = f'{fact["base"]} of {fact["length"]}' + (" · 3′ zone" if fact["in_3prime_zone"] else "")
+        last = f'<td>{variants.get(fact["mutation"], "")}</td>' if variants else ""
         rows.append(
             f'<tr><td style="font-weight:600;color:{colour};">{fact["mutation"]}</td><td>{on}</td><td>{base}</td>'
-            f'<td style="text-align:right;font-weight:600;">{fact["share"]:.0%}</td>'
-            f'<td style="text-align:right;">{fact["reads"]:,}</td></tr>'
+            f'<td style="text-align:right;font-weight:600;">{format_share(fact["share"])}</td>'
+            f'<td style="text-align:right;">{fact["reads"]:,}</td>{last}</tr>'
         )
     if rows:
+        last_head = "<th>Tracked variants that carry it · lineages in all</th>" if variants else ""
         table = (
             '<table class="ab-table"><thead><tr><th>Mutation</th><th>On</th><th>Base</th>'
-            f'<th style="text-align:right;">Share, {month_label}</th><th style="text-align:right;">Reads</th></tr></thead>'
-            f'<tbody>{"".join(rows)}</tbody></table>'
+            f'<th style="text-align:right;">Share, {month_label}</th><th style="text-align:right;">Reads</th>'
+            f'{last_head}</tr></thead><tbody>{"".join(rows)}</tbody></table>'
         )
     else:
-        table = '<p style="margin:0;font-size:13px;color:#666;">No listed mutation on this assay.</p>'
+        table = (f'<p style="margin:14px 0 0;font-size:13px;color:#666;">No position where '
+                 f'{format_share(detect_threshold)} of the reads differ from a piece in {month_label}.</p>')
 
-    colour, said = describe_assay(assay, facts, roles, flag_threshold)
+    # the listed mutations that got no pin, named in one line each kind
+    quiet = [f for f in facts if f["position"] not in pinned]
+    carried = [f'{f["mutation"]} ({format_share(f["share"])})' for f in quiet
+               if f["matched"] and f["share"] >= detect_threshold]
+    under = [f["mutation"] for f in quiet if not (f["matched"] and f["share"] >= detect_threshold)]
+    notes = []
+    if carried:
+        notes.append("Carried by the piece itself, no pin: " + ", ".join(carried))
+    if under:
+        notes.append(f"Under {format_share(detect_threshold)} in {month_label}, no pin: " + ", ".join(under))
+    notes_html = "".join(f'<p style="margin:8px 0 0;font-size:12px;color:#666;">{note}</p>' for note in notes)
+
+    colour, said = describe_assay(assay, pins_shown, roles, flag_threshold)
     if colour:
         mark = f'<span style="display:inline-block;width:14px;height:14px;border-radius:4px;background:{PIN_COLOURS[colour]};"></span>'
     else:
@@ -406,18 +605,20 @@ def build_assay_block_html(assay, facts, roles, reference, month, three_prime_n,
     <span style="margin-left:auto;font-size:13px;color:#666;">{start:,}–{end:,} · {n} bases</span>
   </div>
   <div style="overflow-x:auto;">
-    <div style="min-width:{n * 13}px;padding:0 20px;">
+    <div style="min-width:{n * 13}px;padding:0 20px 0 {gutter}px;">
       <div style="position:relative;height:116px;">{"".join(pins)}</div>
       <div style="position:relative;height:24px;border-top:1px solid #d9dee5;">{"".join(ticks)}</div>
       <div style="{grid}margin-top:2px;">{reference_row}</div>
       <div style="{grid}margin-top:4px;">{"".join(boxes)}</div>
       <div style="{grid}margin-top:6px;">{"".join(labels)}</div>
+      <div style="position:relative;margin-top:8px;">{guides}{"".join(month_rows)}</div>
     </div>
   </div>
   {table}
+  {notes_html}
 </div>
 """
-    height = 256 + (44 + 34 * len(rows) if rows else 30)
+    height = 262 + 20 * len(month_rows) + (48 + 34 * len(rows) if rows else 36) + 26 * len(notes)
     return html, height
 
 
@@ -647,6 +848,57 @@ def fetch_locations_list():
         return sorted(locations), None
     except Exception as e:
         return [], str(e)
+
+@st.cache_data(ttl=3600)
+def fetch_sampling_date_range():
+    """
+    The first and the last sampling date on the data server, as two dates.
+    (None, None) when the server cannot be asked; the page then falls back to today.
+    """
+    async def _fetch():
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                f"{get_wiseloculus_url()}/sample/aggregated",
+                params={"fields": "samplingDate"},
+                headers={"accept": "application/json"}
+            ) as response:
+                if response.status != 200:
+                    return None, None
+                data = await response.json()
+                return sampling_date_range(
+                    d.get("samplingDate") for d in data.get("data", [])
+                )
+    try:
+        return asyncio.run(_fetch())
+    except Exception as e:
+        logger.warning(f"fetch_sampling_date_range error: {e}")
+        return None, None
+
+
+def sampling_date_range(days):
+    """(first, last) of the given "YYYY-MM-DD" strings as dates; empty or unreadable ones are skipped."""
+    dates = []
+    for day in days:
+        try:
+            dates.append(datetime.strptime(day, "%Y-%m-%d").date())
+        except (TypeError, ValueError):
+            continue
+    return (min(dates), max(dates)) if dates else (None, None)
+
+
+def months_with_reads_until_last(time_series):
+    """
+    The months to show in the history: every listed month up to the last one
+    that has reads. Months without reads after it are left out; a month
+    without reads before it is a gap and stays.
+    """
+    months = sorted({month for per_month in time_series.values() for month in per_month})
+    with_reads = [
+        month for month in months
+        if any(per_month.get(month, {}).get("coverage", 0) > 0 for per_month in time_series.values())
+    ]
+    return [month for month in months if month <= with_reads[-1]] if with_reads else []
+
 
 @st.cache_data(ttl=3600)
 def fetch_primer_mutations(location, positions_tuple, min_proportion=0.01,
@@ -1572,18 +1824,28 @@ def app():
             help="Select a wastewater treatment plant or all sites combined"
         )
 
+    # the default range ends at the latest sample on the server, not at today
+    first_sample, last_sample = fetch_sampling_date_range()
+    range_end = last_sample or date.today()
+
     with col2:
         date_from = st.date_input(
             "From",
-            value=date.today() - timedelta(days=210),
+            value=range_end - timedelta(days=210),
             key="ppc_date_from",
         )
 
     with col3:
         date_to = st.date_input(
             "To",
-            value=date.today(),
+            value=range_end,
             key="ppc_date_to",
+        )
+
+    if first_sample and last_sample:
+        st.caption(
+            f"Data available from {first_sample.day} {first_sample:%b %Y} "
+            f"to {last_sample.day} {last_sample:%b %Y}"
         )
 
     # location filter — None means all sites
@@ -1865,15 +2127,29 @@ def app():
         shown_month = latest_month_with_data(time_series, min_coverage)
         if assays and shown_month:
             st.subheader("Each assay, letter by letter")
+            st.caption(
+                f"{datetime.strptime(shown_month, '%Y-%m').strftime('%B %Y')}, the latest month "
+                f"with at least {min_coverage:,} reads · {selected_location} · one pin per position "
+                f"where at least {detect_threshold:.1%} of the reads differ from the primer or probe"
+            )
             st.markdown(ASSAY_BLOCK_LEGEND_HTML, unsafe_allow_html=True)
+            all_months = months_with_reads_until_last(time_series)
+            variant_texts = load_variant_texts(tuple(sorted(time_series)))
             for assay in assays:
                 facts = assay_mutations(
                     assay, roles, time_series, shown_month, mismatch_threshold,
                     watch_threshold, three_prime_n, min_coverage,
                 )
+                positions = merge_by_position(
+                    facts, mismatch_threshold, watch_threshold, min_coverage
+                )
+                history = assay_history(
+                    assay, roles, time_series, all_months, mismatch_threshold,
+                    watch_threshold, three_prime_n, min_coverage,
+                )
                 block_html, block_height = build_assay_block_html(
-                    assay, facts, roles, reference, shown_month, three_prime_n,
-                    mismatch_threshold,
+                    assay, positions, facts, history, roles, reference, shown_month,
+                    three_prime_n, mismatch_threshold, detect_threshold, variant_texts,
                 )
                 components.html(block_html, height=block_height, scrolling=True)
 

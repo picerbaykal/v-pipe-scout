@@ -8,8 +8,15 @@ from Bio.Seq import Seq
 
 from subpages.primer_probe_checker import (
     align_primer_to_reference,
+    assay_history,
     build_assay_block_html,
     describe_assay,
+    format_share,
+    merge_by_position,
+    months_with_reads_until_last,
+    pin_colour,
+    sampling_date_range,
+    variants_carrying,
     assay_mutations,
     group_assays,
     latest_month_with_data,
@@ -397,40 +404,234 @@ class TestAssayMutations:
         assert at_30["differ"] == pytest.approx(0.7) and at_30["colour"] == "red"
 
 
-class TestAssayBlock:
-    @staticmethod
-    def _n1(series):
+def _n1(series, pieces=None, month="2026-11"):
+    """N1 with its per-mutation facts and its positions, at the default settings."""
+    pieces = pieces or _cdc_pieces()
+    roles = assign_roles(pieces)
+    assay = group_assays(pieces, roles)[0]
+    facts = assay_mutations(assay, roles, series, month, 0.5, 0.2, 5, 1000)
+    positions = merge_by_position(facts, 0.5, 0.2, 1000)
+    return assay, facts, positions, roles
+
+
+def _n2(series):
+    pieces = _cdc_pieces()
+    roles = assign_roles(pieces)
+    assay = group_assays(pieces, roles)[1]
+    facts = assay_mutations(assay, roles, series, "2026-11", 0.5, 0.2, 5, 1000)
+    return assay, facts, merge_by_position(facts, 0.5, 0.2, 1000), roles
+
+
+class TestPinColour:
+    def test_rule(self):
+        assert pin_colour(0.9, 640, "probe", False, 0.5, 0.2, 1000) == "hollow"
+        assert pin_colour(0.9, 5000, "probe", False, 0.5, 0.2, 1000) == "red"
+        assert pin_colour(0.9, 5000, "forward", True, 0.5, 0.2, 1000) == "red"
+        assert pin_colour(0.9, 5000, "forward", False, 0.5, 0.2, 1000) == "blue"
+        assert pin_colour(0.3, 5000, "probe", False, 0.5, 0.2, 1000) == "blue"
+        assert pin_colour(0.1, 5000, "probe", False, 0.5, 0.2, 1000) == "grey"
+
+
+class TestFormatShare:
+    @pytest.mark.parametrize("share,text", [
+        (1.0, "100%"), (0.48, "48%"), (0.0996, "10%"), (0.03, "3.0%"),
+        (0.024, "2.4%"), (0.001, "0.1%"), (0.0004, "<0.1%"), (0.0, "0%")])
+    def test_one_decimal_under_ten_percent(self, share, text):
+        assert format_share(share) == text
+
+
+class TestMergeByPosition:
+    def test_three_mutations_at_one_position_become_one_entry(self):
+        """As in the data of November 2026: G29229C 2 %, G29229A 1 %, G29229T 1 %."""
+        _, facts, positions, _ = _n2(_series(G29229C=0.02, G29229A=0.01, G29229T=0.01, T29164C=0.03))
+        assert len(facts) == 4
+        assert [p["position"] for p in positions] == [29164, 29229]
+        merged = positions[1]
+        assert merged["label"] == "G29229C/A/T"
+        assert merged["mutations"] == ["G29229C", "G29229A", "G29229T"]
+        assert merged["differ"] == pytest.approx(0.04)
+        assert merged["share"] == pytest.approx(0.04)
+        assert (merged["piece"], merged["base"], merged["length"]) == ("N2-R", 2, 18)
+        assert merged["colour"] == "grey"
+
+    def test_a_single_mutation_keeps_its_name(self):
+        _, _, positions, _ = _n1(_series(C28311T=1.0))
+        assert positions[0]["label"] == "C28311T"
+        assert positions[0]["colour"] == "red"
+
+    def test_shares_that_add_up_past_the_watch_setting(self):
+        """Two mutations at one base, 12 % each: 24 % of reads differ, which is blue."""
+        _, _, positions, _ = _n1(_series(T28297C=0.12, T28297A=0.12))
+        assert positions[0]["differ"] == pytest.approx(0.24)
+        assert positions[0]["colour"] == "blue"
+
+    def test_updated_piece_and_a_second_letter(self):
+        """The probe carries T at 28311. T 90 %, G 4 %: the 6 % with C and the 4 % with G differ."""
+        seq = CDC["N1-P"][0]
+        updated = seq[:2] + "T" + seq[3:]
+        pieces = [_piece("N1-F"), _piece("N1-P", seq=updated), _piece("N1-R")]
+        _, _, positions, _ = _n1(_series(C28311T=0.90, C28311G=0.04), pieces)
+        assert positions[0]["differ"] == pytest.approx(0.10)
+        assert positions[0]["share"] == pytest.approx(0.94)
+
+
+class TestNoReads:
+    def test_updated_piece_in_a_month_without_reads_differs_by_nothing(self):
+        """Seen on 17 Dec: December had no reads, and the updated probe got a column for it."""
+        seq = CDC["N1-P"][0]
+        updated = seq[:2] + "T" + seq[3:]
+        pieces = [_piece("N1-F"), _piece("N1-P", seq=updated), _piece("N1-R")]
+        _, facts, positions, _ = _n1(_series(C28311T=(0.0, 0)), pieces)
+        assert facts[0]["differ"] == 0.0
+        assert positions[0]["differ"] == 0.0
+
+
+class TestAssayHistory:
+    def test_months_newest_first(self):
+        series = {"T28297C": {
+            "2026-09": {"proportion": 0.91, "coverage": 5000, "count": 4550},
+            "2026-10": {"proportion": 0.70, "coverage": 5000, "count": 3500},
+            "2026-11": {"proportion": 0.48, "coverage": 5000, "count": 2400},
+            "2026-12": {"proportion": 0.0, "coverage": 0, "count": 0}}}
         pieces = _cdc_pieces()
         roles = assign_roles(pieces)
         assay = group_assays(pieces, roles)[0]
-        facts = assay_mutations(assay, roles, series, "2026-11", 0.5, 0.2, 5, 1000)
-        return assay, facts, roles
+        history = assay_history(assay, roles, series, list(series["T28297C"]), 0.5, 0.2, 5, 1000)
+        assert [month for month, _ in history] == ["2026-12", "2026-11", "2026-10", "2026-09"]
+        assert [round(entries[28297]["differ"], 2) for _, entries in history] == [0.0, 0.48, 0.70, 0.91]
+        assert history[0][1][28297]["reads"] == 0
 
+
+class TestVariantsCarrying:
+    def test_counts_tracked_and_all(self):
+        lineages = {"XFG": {"C28311T", "T28297C"}, "NB.1.8.1": {"C28311T", "T29164C"},
+                    "BA.3.2": {"C28311T"}, "B": set()}
+        tracked = ["XFG", "NB.1.8.1", "BA.3.2"]
+        assert variants_carrying("C28311T", lineages, tracked) == (["XFG", "NB.1.8.1", "BA.3.2"], 3, 4)
+        assert variants_carrying("T29164C", lineages, tracked) == (["NB.1.8.1"], 1, 4)
+        assert variants_carrying("G29229C", lineages, tracked) == ([], 0, 4)
+
+    def test_a_tracked_name_missing_from_the_lineage_file(self):
+        assert variants_carrying("C28311T", {"XFG": {"C28311T"}}, ["XFG", "ZZ.9"]) == (["XFG"], 1, 1)
+
+
+class TestAssayBlock:
     def test_heading_says_what_differs_per_piece(self):
-        assay, facts, roles = self._n1(_series(C28311T=1.0, T28297C=0.64))
-        assert describe_assay(assay, facts, roles, 0.5) == (
+        assay, _, positions, roles = _n1(_series(C28311T=1.0, T28297C=0.64))
+        assert describe_assay(assay, positions, roles, 0.5) == (
             "red", "forward primer: 1 base differs · probe: 1 base differs · reverse primer: none")
 
-    def test_heading_gives_the_share_for_one_mutation_under_the_flag_setting(self):
-        assay, facts, roles = self._n1(_series(T28297C=0.12))
-        assert describe_assay(assay, facts, roles, 0.5) == (
+    def test_heading_gives_the_share_for_one_base_under_the_flag_setting(self):
+        assay, _, positions, roles = _n1(_series(T28297C=0.12))
+        assert describe_assay(assay, positions, roles, 0.5) == (
             "grey", "forward primer: 1 base differs in 12% of reads · probe: none · reverse primer: none")
 
+    def test_heading_counts_positions_not_mutations(self):
+        """The case that read '5 bases differ' on 16 Dec."""
+        assay, _, positions, roles = _n2(_series(
+            T29164C=0.03, G29229C=0.02, G29229A=0.01, G29229T=0.01, C29215T=0.002, A29221G=0.001))
+        pins = [p for p in positions if p["differ"] >= 0.01]
+        assert describe_assay(assay, pins, roles, 0.5) == (
+            "grey",
+            "forward primer: 1 base differs in 3.0% of reads · probe: none · "
+            "reverse primer: 1 base differs in 4.0% of reads")
+
     def test_heading_does_not_count_a_month_with_too_few_reads(self):
-        assay, facts, roles = self._n1(_series(C28311T=(1.0, 640)))
-        assert describe_assay(assay, facts, roles, 0.5) == (
+        assay, _, positions, roles = _n1(_series(C28311T=(1.0, 640)))
+        assert describe_assay(assay, positions, roles, 0.5) == (
             None, "forward primer: none · probe: none · reverse primer: none")
 
+    @staticmethod
+    def _block(series, reference, variants=None, n2=False):
+        assay, facts, positions, roles = (_n2 if n2 else _n1)(series)
+        history = assay_history(assay, roles, series, ["2026-11"], 0.5, 0.2, 5, 1000)
+        return build_assay_block_html(assay, positions, facts, history, roles, reference,
+                                      "2026-11", 5, 0.5, 0.01, variants)
+
     def test_block_holds_the_pieces_the_mutations_and_the_month(self, reference):
-        assay, facts, roles = self._n1(_series(C28311T=1.0, T28297C=0.64))
-        html, height = build_assay_block_html(assay, facts, roles, reference, "2026-11", 5, 0.5)
-        for text in ("N1-F", "N1-P", "N1-R", "C28311T", "T28297C", "November 2026",
-                     "28,287–28,358 · 72 bases", "3 of 24", "11 of 20"):
+        html, height = self._block(_series(C28311T=1.0, T28297C=0.64), reference)
+        for text in ("N1-F", "N1-P", "N1-R", "C28311T · 100%", "T28297C · 64%", "November 2026",
+                     "Nov 2026", "28,287–28,358 · 72 bases", "3 of 24", "11 of 20"):
             assert text in html, text
-        assert height == 256 + 44 + 34 * 2
+        assert height == 262 + 20 * 1 + 48 + 34 * 2
+
+    def test_no_pin_under_the_detect_setting_but_named_below(self, reference):
+        html, _ = self._block(_series(
+            T29164C=0.03, G29229C=0.02, G29229A=0.01, G29229T=0.01, C29215T=0.002, A29221G=0.001),
+            reference, n2=True)
+        assert "G29229C/A/T · 4.0%" in html
+        assert "C29215T ·" not in html and "A29221G ·" not in html
+        assert "Under 1.0% in November 2026, no pin: C29215T, A29221G" in html
+
+    def test_a_mutation_the_piece_carries_gets_no_pin(self, reference):
+        seq = CDC["N1-P"][0]
+        updated = seq[:2] + "T" + seq[3:]
+        pieces = [_piece("N1-F"), _piece("N1-P", seq=updated), _piece("N1-R")]
+        series = _series(C28311T=1.0)
+        assay, facts, positions, roles = _n1(series, pieces)
+        history = assay_history(assay, roles, series, ["2026-11"], 0.5, 0.2, 5, 1000)
+        html, _ = build_assay_block_html(assay, positions, facts, history, roles, reference,
+                                         "2026-11", 5, 0.5, 0.01)
+        assert "C28311T · 100%" not in html
+        assert "Carried by the piece itself, no pin: C28311T (100%)" in html
+
+    def test_variants_column_only_when_given(self, reference):
+        series = _series(C28311T=1.0)
+        without, _ = self._block(series, reference)
+        with_it, _ = self._block(series, reference, {"C28311T": "all 9 · 4,370 of 5,080 lineages"})
+        assert "Tracked variants that carry it" not in without
+        assert "all 9 · 4,370 of 5,080 lineages" in with_it
+
+    def test_a_month_without_reads_is_a_grey_row(self, reference):
+        series = {"C28311T": {
+            "2026-11": {"proportion": 1.0, "coverage": 5000, "count": 5000},
+            "2026-12": {"proportion": 0.0, "coverage": 0, "count": 0}}}
+        assay, facts, positions, roles = _n1(series)
+        history = assay_history(assay, roles, series, ["2026-11", "2026-12"], 0.5, 0.2, 5, 1000)
+        html, _ = build_assay_block_html(assay, positions, facts, history, roles, reference,
+                                         "2026-11", 5, 0.5, 0.01)
+        assert "no reads" in html and "Dec 2026" in html
 
     def test_block_without_mutations(self, reference):
-        assay, facts, roles = self._n1({})
-        html, height = build_assay_block_html(assay, facts, roles, reference, "2026-11", 5, 0.5)
-        assert "No listed mutation on this assay." in html
-        assert height == 256 + 30
+        html, height = self._block({}, reference)
+        assert "No position where 1.0% of the reads differ from a piece in November 2026." in html
+        assert height == 262 + 20 * 1 + 36
+
+
+class TestDateRange:
+    def test_first_and_last_sampling_date(self):
+        from datetime import date
+        days = ["2026-11-15", "2026-03-20", None, "", "2026-07-01", "not a date"]
+        assert sampling_date_range(days) == (date(2026, 3, 20), date(2026, 11, 15))
+
+    def test_no_dates(self):
+        assert sampling_date_range([]) == (None, None)
+        assert sampling_date_range([None, ""]) == (None, None)
+
+
+class TestMonthsToShow:
+    @staticmethod
+    def _cells(**reads):
+        return {month.replace("_", "-"): {"proportion": 0.5 if n else 0.0, "coverage": n, "count": n // 2}
+                for month, n in reads.items()}
+
+    def test_empty_months_at_the_end_are_left_out(self):
+        series = {"C28311T": self._cells(m2026_10=5000, m2026_11=4000, m2026_12=0)}
+        series = {k: {m[1:]: c for m, c in v.items()} for k, v in series.items()}
+        assert months_with_reads_until_last(series) == ["2026-10", "2026-11"]
+
+    def test_a_gap_in_the_middle_stays(self):
+        series = {"C28311T": {m[1:]: c for m, c in self._cells(
+            m2026_08=5000, m2026_09=0, m2026_10=4000, m2026_11=0, m2026_12=0).items()}}
+        assert months_with_reads_until_last(series) == ["2026-08", "2026-09", "2026-10"]
+
+    def test_reads_at_any_listed_mutation_count(self):
+        series = {
+            "C28311T": {"2026-10": {"proportion": 1.0, "coverage": 5000, "count": 5000},
+                        "2026-11": {"proportion": 0.0, "coverage": 0, "count": 0}},
+            "T29164C": {"2026-10": {"proportion": 0.1, "coverage": 900, "count": 90},
+                        "2026-11": {"proportion": 0.1, "coverage": 300, "count": 30}}}
+        assert months_with_reads_until_last(series) == ["2026-10", "2026-11"]
+
+    def test_no_reads_at_all(self):
+        assert months_with_reads_until_last({"C28311T": {"2026-12": {"proportion": 0.0, "coverage": 0, "count": 0}}}) == []
