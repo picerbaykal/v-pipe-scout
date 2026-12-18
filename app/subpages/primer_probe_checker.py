@@ -492,10 +492,10 @@ def clade_year(clade):
     return None
 
 
-def recent_clade_years(lineages, how_many=2):
-    """The latest clade years found in the lineage file, oldest first: [25, 26]."""
-    years = {clade_year(info.get("nextstrainClade")) for info in lineages.values()}
-    return sorted(year for year in years if year is not None)[-how_many:]
+def clade_rank(clade):
+    """Clade names in order of naming: "26A" comes after "25I". (-1, "") for anything else."""
+    year = clade_year(clade)
+    return (year, clade[2:]) if year is not None else (-1, "")
 
 
 def lineage_ancestors(name, lineages):
@@ -509,16 +509,27 @@ def lineage_ancestors(name, lineages):
     return chain
 
 
-def clade_first_lineages(lineages, years):
+def clades_newer_than_tracked(lineages, tracked):
     """
-    For each clade named in one of `years`, its first lineages: those whose parent
-    is in another clade or not in the file. Normally one per clade.
+    The very new clades: those named after every clade of a tracked variant.
+    With the tracked variants up to 25I, these are 26A and 26B.
+    """
+    newest = max((clade_rank(lineages[name].get("nextstrainClade"))
+                  for name in tracked if name in lineages), default=(-1, ""))
+    return {info.get("nextstrainClade") for info in lineages.values()
+            if clade_rank(info.get("nextstrainClade")) > newest}
+
+
+def clade_first_lineages(lineages, clades):
+    """
+    For each of `clades`, its first lineages: those whose parent is in another
+    clade or not in the file. Normally one per clade.
     Returns {clade: [lineage, ...]}.
     """
     firsts = {}
     for name, info in lineages.items():
         clade = info.get("nextstrainClade")
-        if clade_year(clade) not in years:
+        if clade not in clades:
             continue
         parent = info.get("parent")
         if not parent or parent not in lineages or lineages[parent].get("nextstrainClade") != clade:
@@ -526,92 +537,106 @@ def clade_first_lineages(lineages, years):
     return {clade: sorted(names) for clade, names in firsts.items()}
 
 
-def lineage_rows(lineages, tracked, years):
+def lineage_rows(lineages, tracked, new_clades):
     """
-    The rows of the lineage table: every tracked variant, and the first lineage of
-    every clade named in `years`. A row that descends from another row sits under it.
+    The rows of the summary tree: every tracked variant, and the first lineage of
+    every clade in `new_clades`. A row that descends from another row sits under it.
 
-    Each row is a dict: name, clade, tracked, recent (its clade is from `years`),
-    depth (0 = no row above it), in_file, and members: the lineages the row
-    stands for. For a recent row these are the lineages of its clade whose
-    nearest row is this one; for an older row, the named lineage alone.
-    Order: newest clade on top, each row followed by the rows under it.
+    Each row is a dict: name, clade, new (its clade is one of new_clades), depth
+    (0 = no row above it), last (it is the last row under its parent), in_file.
+    Order: the branch with the newest clade on top, each row followed by the rows under it.
     A tracked name missing from the lineage file comes last, with in_file False.
     """
     names = [name for name in tracked if name in lineages]
-    for firsts in clade_first_lineages(lineages, years).values():
+    for firsts in clade_first_lineages(lineages, new_clades).values():
         names.extend(name for name in firsts if name not in names)
     row_names = set(names)
-
-    def nearest_row(chain):
-        return next((name for name in chain if name in row_names), None)
-
-    above = {name: nearest_row(lineage_ancestors(name, lineages)) for name in names}
-    members = {name: [name] for name in names}
-    for lineage, info in lineages.items():
-        clade = info.get("nextstrainClade")
-        if lineage in row_names or clade_year(clade) not in years:
-            continue
-        row = nearest_row(lineage_ancestors(lineage, lineages))
-        if row and lineages[row].get("nextstrainClade") == clade:
-            members[row].append(lineage)
-
-    def clade_rank(name):
-        clade = lineages[name].get("nextstrainClade")
-        year = clade_year(clade)
-        return (year, clade[2:]) if year is not None else (-1, "")
-
+    above = {
+        name: next((a for a in lineage_ancestors(name, lineages) if a in row_names), None)
+        for name in names
+    }
     below = {}
     for name, parent in above.items():
         below.setdefault(parent, []).append(name)
 
     def newest_in_branch(name):
-        return max([clade_rank(name)] + [newest_in_branch(child) for child in below.get(name, [])])
+        own = clade_rank(lineages[name].get("nextstrainClade"))
+        return max([own] + [newest_in_branch(child) for child in below.get(name, [])])
 
     rows = []
 
     def add(parent, depth):
-        children = sorted(below.get(parent, []))
-        for name in sorted(children, key=newest_in_branch, reverse=True):
+        children = sorted(sorted(below.get(parent, [])), key=newest_in_branch, reverse=True)
+        for i, name in enumerate(children):
             clade = lineages[name].get("nextstrainClade")
-            rows.append({
-                "name": name, "clade": clade, "tracked": name in tracked,
-                "recent": clade_year(clade) in years, "depth": depth,
-                "in_file": True, "members": members[name],
-            })
+            rows.append({"name": name, "clade": clade, "new": clade in new_clades, "depth": depth,
+                         "last": depth > 0 and i == len(children) - 1, "in_file": True})
             add(name, depth + 1)
 
     add(None, 0)
     for name in tracked:
         if name not in lineages:
-            rows.append({"name": name, "clade": None, "tracked": True, "recent": False,
-                         "depth": 0, "in_file": False, "members": []})
+            rows.append({"name": name, "clade": None, "new": False, "depth": 0,
+                         "last": False, "in_file": False})
     return rows
 
 
-def row_carries(members, mutations, lineages):
+def lineage_differences(substitutions, pins, piece_letters):
     """
-    Do the lineages of a row carry one of `mutations` (the letters seen at one
-    position)? "all", "some" or "none".
+    Where one lineage differs from an assay, at the assay's pinned positions.
+    substitutions: the lineage's own list ("T28297C", ...). pins: the pinned
+    positions (merge_by_position entries). piece_letters: {position: the letter
+    the primer or probe has there, on the genome's strand}.
+    Returns [(position, what the lineage has there)], in genome order: the
+    lineage's mutation, or "T at 28,297" when it keeps the reference letter and
+    the piece expects another.
     """
-    wanted = set(mutations)
-    carrying = sum(
-        1 for name in members if wanted & set(lineages.get(name, {}).get("nucSubstitutions") or ())
-    )
-    if carrying == 0:
-        return "none"
-    return "all" if carrying == len(members) else "some"
+    own = {}
+    for mutation in substitutions or ():
+        parts = re.match(r"^[A-Z](\d+)[A-Z]$", mutation)
+        if parts:
+            own[int(parts.group(1))] = mutation
+    differences = []
+    for pin in sorted(pins, key=lambda pin: pin["position"]):
+        position = pin["position"]
+        reference_letter = pin["mutations"][0][0]
+        letter = own[position][-1] if position in own else reference_letter
+        if not oligo_letter_matches(piece_letters.get(position, reference_letter), letter):
+            differences.append(
+                (position, own.get(position, f"{reference_letter} at {position:,}"))
+            )
+    return differences
 
 
-@st.cache_data(ttl=3600)
-def load_lineage_marks(column_mutations):
+def reads_with_pattern(differ_at, pins, together):
     """
-    The lineage table's rows with a mark per column, from the two local files: the
-    lineage definitions (pango_summary.json) and the officially tracked list.
-    column_mutations: one tuple of mutations per column.
-    Returns (rows, years); each row is a lineage_rows dict without "members" and
-    with "marks": "all" / "some" / "none" per column. (None, None) when a file
-    cannot be read, and the table is then left out.
+    How many wastewater reads show what a lineage has at an assay's pinned
+    positions, in words; "" when the lineage does not differ from the assay.
+    differ_at: the positions where the lineage differs. together: seen_together's
+    result for the assay.
+    When the positions can be compared on single reads: the share of the reads
+    that differ at exactly these positions, "48% of reads". Otherwise each
+    position alone, from its pin: "2.9% of reads", or for several
+    "C28291A 2.8% · T28297C 48% of reads, each counted alone".
+    """
+    if not differ_at:
+        return ""
+    if "reads_by" in together:
+        compared = set(together["positions"])
+        pattern = frozenset(position for position in differ_at if position in compared)
+        return f'{format_share(together["reads_by"].get(pattern, 0) / together["covering"])} of reads'
+    by_position = {pin["position"]: pin for pin in pins}
+    found = [by_position[position] for position in sorted(differ_at) if position in by_position]
+    if len(found) == 1:
+        return f'{format_share(found[0]["differ"])} of reads'
+    return (" · ".join(f'{pin["label"]} {format_share(pin["differ"])}' for pin in found)
+            + " of reads, each counted alone")
+
+
+def read_lineage_files():
+    """
+    The two local files: (lineage definitions from pango_summary.json, the
+    officially tracked list). (None, None) when one cannot be read.
     """
     import json
     import yaml
@@ -623,124 +648,159 @@ def load_lineage_marks(column_mutations):
         with open(config) as handle:
             tracked = list((yaml.safe_load(handle) or {}).get("officially_tracked") or [])
     except Exception as error:
-        logger.warning(f"lineage table left out: {error}")
+        logger.warning(f"lineage files not read: {error}")
         return None, None
-    years = recent_clade_years(lineages)
-    rows = []
-    for row in lineage_rows(lineages, tracked, years):
-        members = row.pop("members")
-        row["marks"] = [row_carries(members, mutations, lineages) for mutations in column_mutations]
-        rows.append(row)
-    return rows, years
+    return lineages, tracked
 
 
-LINEAGE_MARKS = {
-    "all": '<span title="carries it" style="display:inline-block;width:12px;height:12px;border-radius:50%;background:#1c2024;"></span>',
-    "some": '<span title="some lineages of its clade carry it" style="display:inline-block;width:12px;height:12px;'
-            'box-sizing:border-box;border-radius:50%;border:1.5px solid #1c2024;'
-            'background:linear-gradient(90deg,#1c2024 50%,#fff 50%);"></span>',
-    "none": '<span title="does not carry it" style="display:inline-block;width:4px;height:4px;border-radius:50%;background:#b6bdc7;"></span>',
-}
+@st.cache_data(ttl=3600)
+def load_lineage_tree(assay_pins):
+    """
+    The summary tree's rows from the two local files, with what each row's
+    lineage has at every assay's pinned positions.
+    assay_pins: one tuple per assay of (position, reference letter, piece letter).
+    Returns the lineage_rows dicts, each with "differences": one list per assay
+    (see lineage_differences) and "family": the row's lineage and every lineage
+    under it, for counting clinical sequences. None when a file cannot be read.
+    """
+    lineages, tracked = read_lineage_files()
+    if lineages is None:
+        return None
+    rows = lineage_rows(lineages, tracked, clades_newer_than_tracked(lineages, tracked))
+    names = {row["name"] for row in rows}
+    families = {name: {name} for name in names}
+    for lineage in lineages:
+        for ancestor in lineage_ancestors(lineage, lineages):
+            if ancestor in names:
+                families[ancestor].add(lineage)
+    for row in rows:
+        substitutions = lineages.get(row["name"], {}).get("nucSubstitutions")
+        row["differences"] = [
+            lineage_differences(
+                substitutions,
+                [{"position": position, "mutations": [f"{reference}{position}?"]}
+                 for position, reference, _ in pins],
+                {position: letter for position, _, letter in pins},
+            )
+            for pins in assay_pins
+        ]
+        row["family"] = sorted(families[row["name"]])
+    return rows
 
 
-def clade_tag_html(clade, recent):
-    """A clade name as a tag: filled for a recent clade, plain grey for an older one."""
+def clinical_family_text(family, lineage_counts):
+    """
+    How common a lineage is among clinical sequences, in words:
+    "58% · 162 of 280 sequences". family: the lineage and every lineage under
+    it. lineage_counts: [(lineage name, sequences)] for the month and region.
+    """
+    total = sum(n for _, n in lineage_counts)
+    if total == 0:
+        return "no sequences"
+    members = set(family)
+    own = sum(n for name, n in lineage_counts if name in members)
+    return f"{format_share(own / total)} · {own:,} of {total:,} sequences"
+
+
+def clade_tag_html(clade, new):
+    """A clade name as a tag: filled for a very new clade, plain grey otherwise."""
     if not clade:
         return ""
-    if recent:
+    if new:
         return (f'<span style="display:inline-block;padding:1px 8px;border-radius:10px;background:#e6f4f1;'
                 f'color:#0f5f57;font-size:12px;font-weight:700;">{clade}</span>')
     return f'<span style="display:inline-block;padding:1px 8px;font-size:12px;color:#666;">{clade}</span>'
 
 
-def build_lineage_table_html(rows, columns, years, month):
-    """
-    Draw the lineage table: one row per lineage, one column per pin.
+DIFFER_BOXES = {   # bases that differ -> (background, text colour, border)
+    0: ("#ffffff", "#666", "1px solid #d9dee5"),
+    1: ("#f3c9a3", "#5a2a00", "1px solid #e0a878"),
+    2: ("#c2410c", "#ffffff", "1px solid #c2410c"),
+}
 
-    rows: load_lineage_marks rows. columns: one dict per pin, in the order of the
-    marks, with assay, label ("T28297C"), piece, role, differ, colour.
-    years: the clade years that count as recent. month: the month the pins show.
+
+def build_lineage_tree_html(rows, assay_names, month, clinical_title=None):
+    """
+    Draw the summary: the lineages as a tree, and for each assay at how many
+    pinned bases the lineage differs from it, which mutations those are, and how
+    many wastewater reads show them.
+
+    rows: load_lineage_tree rows, each with "cells": one dict per assay with
+    "mutations" (the differences as text) and "reads" (reads_with_pattern), and
+    "clinical": a text for the last column, or None.
+    clinical_title: the heading of that column; None leaves the column out.
     Returns (html, height in px for the frame).
     """
     month_label = datetime.strptime(month, "%Y-%m").strftime("%B %Y")
-    starts_assay = [i == 0 or columns[i]["assay"] != columns[i - 1]["assay"] for i in range(len(columns))]
 
-    def edge(i):
-        return "border-left:1px solid #e5e5e5;" if starts_assay[i] else ""
+    def box(n):
+        background, colour, border = DIFFER_BOXES[min(n, 2)]
+        return (f'<div style="width:40px;height:22px;box-sizing:border-box;border-radius:5px;'
+                f'background:{background};border:{border};color:{colour};display:flex;align-items:center;'
+                f'justify-content:center;font-size:13px;font-weight:700;">{n}</div>')
 
-    groups = []
-    for i, column in enumerate(columns):
-        if starts_assay[i]:
-            groups.append([column["assay"], 0])
-        groups[-1][1] += 1
-    group_cells = "".join(
-        f'<th colspan="{span}" style="text-align:center;border-left:1px solid #e5e5e5;border-bottom:0;'
-        f'font-size:13px;font-weight:700;color:#1c2024;">{name}</th>' for name, span in groups
-    )
-    column_cells = "".join(
-        f'<th style="text-align:center;vertical-align:bottom;{edge(i)}">'
-        f'<div style="font-size:13px;font-weight:700;color:{PIN_COLOURS[column["colour"]]};">{column["label"]}</div>'
-        f'<div>{column["piece"]} · {ROLE_WORDS[column["role"]]}</div>'
-        f'<div style="color:#1c2024;">{format_share(column["differ"])} of reads</div></th>'
-        for i, column in enumerate(columns)
-    )
     body = []
     for row in rows:
-        link = (f'<span style="display:inline-block;width:{22 * row["depth"]}px;text-align:right;color:#888;'
-                f'padding-right:6px;box-sizing:border-box;">└</span>') if row["depth"] else ""
-        name = f'<span style="font-weight:{700 if row["tracked"] else 400};">{row["name"]}</span>'
+        branch = ""
+        if row["depth"]:
+            branch = (f'<span style="display:inline-block;width:{22 * row["depth"]}px;text-align:right;'
+                      f'color:#9aa3ae;padding-right:6px;box-sizing:border-box;font-family:monospace;">'
+                      f'{"└" if row["last"] else "├"}</span>')
+        cells = f'<td style="white-space:nowrap;">{branch}<span style="font-weight:600;">{row["name"]}</span></td>'
+        cells += f'<td>{clade_tag_html(row["clade"], row["new"])}</td>'
         if row["in_file"]:
-            cells = "".join(
-                f'<td style="text-align:center;{edge(i)}">{LINEAGE_MARKS[mark]}</td>'
-                for i, mark in enumerate(row["marks"])
-            )
+            for cell in row["cells"]:
+                said = cell["mutations"]
+                if cell["reads"]:
+                    said += f' <span style="color:#666;">· {cell["reads"]}</span>'
+                cells += (f'<td><div style="display:flex;align-items:center;gap:10px;">'
+                          f'{box(len(cell["differences"]))}<span>{said}</span></div></td>')
         else:
-            cells = (f'<td colspan="{len(columns)}" style="border-left:1px solid #e5e5e5;color:#666;">'
-                     f'not in the lineage file</td>')
-        body.append(
-            f'<tr><td style="white-space:nowrap;">{link}{name}</td>'
-            f'<td>{clade_tag_html(row["clade"], row["recent"])}</td>{cells}</tr>'
-        )
+            cells += f'<td colspan="{len(assay_names)}" style="color:#666;">not in the lineage file</td>'
+        if clinical_title:
+            cells += f'<td style="color:{CLINICAL_BLUE};">{row["clinical"] or ""}</td>'
+        body.append(f"<tr>{cells}</tr>")
 
     def said(mark, text):
         return f'<span style="display:inline-flex;align-items:center;gap:6px;">{mark}{text}</span>'
 
-    year_words = " or ".join(f"20{year:02d}" for year in years)
-    legend = [said(LINEAGE_MARKS["all"], "the lineage carries the mutation")]
-    if any("some" in row.get("marks", ()) for row in rows):
-        legend.append(said(LINEAGE_MARKS["some"], "some lineages of its clade carry it"))
-    legend.append(said(LINEAGE_MARKS["none"], "it does not"))
-    legend.append(said("<b>bold</b>", "officially tracked"))
-    recent_example = next((row["clade"] for row in rows if row["recent"]), None)
-    if recent_example:
-        legend.append(said(clade_tag_html(recent_example, True), f"clade named in {year_words}"))
+    def swatch(n):
+        background, _, border = DIFFER_BOXES[n]
+        return (f'<span style="display:inline-block;width:22px;height:16px;box-sizing:border-box;'
+                f'border-radius:4px;background:{background};border:{border};"></span>')
+
+    legend = [said(swatch(0), "0 bases differ"), said(swatch(1), "1 base"), said(swatch(2), "2 or more")]
+    new_example = next((row["clade"] for row in rows if row["new"]), None)
+    if new_example:
+        legend.append(said(clade_tag_html(new_example, True), "clade named after all of the followed variants"))
     if any(row["depth"] for row in rows):
-        legend.append(said('<span style="color:#888;">└</span>', "descends from the row above it"))
-    n_tracked = sum(1 for row in rows if row["tracked"])
-    width = f"{62 / max(len(columns), 1):.2f}%"
+        legend.append(said('<span style="color:#9aa3ae;font-family:monospace;">├ └</span>',
+                           "descends from the lineage above it"))
+    width = f"{(68 if clinical_title else 80) / max(len(assay_names), 1):.2f}%"
+    heads = "".join(
+        f'<th style="font-size:13px;font-weight:700;color:#1c2024;">{name} · bases that differ, '
+        f'and the reads that show them</th>' for name in assay_names
+    )
+    clinical_head = f'<th style="color:{CLINICAL_BLUE};">{clinical_title}</th>' if clinical_title else ""
+    clinical_col = '<col style="width:16%">' if clinical_title else ""
     html = f"""
 <style>
 .lt{{font-family:sans-serif;color:#1c2024;}}
 .lt table{{border-collapse:collapse;width:100%;table-layout:fixed;font-size:13px;margin-top:12px;}}
-.lt th{{padding:6px 12px;color:#666;font-weight:400;font-size:12px;text-align:left;border-bottom:1px solid #1c2024;}}
+.lt th{{padding:6px 12px;color:#666;font-weight:400;font-size:12px;text-align:left;vertical-align:bottom;border-bottom:1px solid #1c2024;}}
 .lt td{{padding:0 12px;height:33px;border-bottom:1px solid #e5e5e5;}}
 </style>
 <div class="lt">
-  <div style="display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;">
-    <span style="font-size:13px;color:#666;">{n_tracked} officially tracked variants · the first lineage of each clade named in {year_words} · newest clade on top · one column per pin of {month_label}</span>
-  </div>
+  <div style="font-size:13px;color:#666;">The variants followed in Swiss wastewater, and the first lineage of each clade named after them · the branch with the newest clade on top · pinned positions and reads of {month_label} · lineages from the lineage file</div>
   <div style="display:flex;gap:20px;flex-wrap:wrap;align-items:center;font-size:12px;margin-top:10px;">{"".join(legend)}</div>
   <table>
-    <colgroup><col style="width:26%"><col style="width:12%">{f'<col style="width:{width}">' * len(columns)}</colgroup>
-    <thead>
-      <tr><th style="border-bottom:0;"></th><th style="border-bottom:0;"></th>{group_cells}</tr>
-      <tr><th style="vertical-align:bottom;">Lineage</th><th style="vertical-align:bottom;">Clade</th>{column_cells}</tr>
-    </thead>
+    <colgroup><col style="width:{16 if clinical_title else 20}%"><col style="width:8%">{f'<col style="width:{width}">' * len(assay_names)}{clinical_col}</colgroup>
+    <thead><tr><th>Lineage</th><th>Clade</th>{heads}{clinical_head}</tr></thead>
     <tbody>{"".join(body)}</tbody>
   </table>
 </div>
 """
-    return html, 230 + 34 * len(rows)
+    return html, 120 + 34 * len(rows)
 
 
 PIN_COLOURS = {"red": "#b42318", "grey": "#6b7480", "hollow": "#6b7480"}
@@ -1590,10 +1650,13 @@ def fetch_read_counts(location, date_from_str, date_to_str, queries):
 def together_from_counts(compared, left_out, combinations, counts, min_coverage):
     """
     Turn the data server's counts into what build_assay_block_html draws.
-    compared, left_out: from pins_to_compare. combinations: the frozensets of
-    combination_queries, in the order asked. counts: the reads covering every
-    position, then one count per combination; None when the server failed.
+    compared, left_out: from pins_to_compare. combinations: {frozenset of
+    positions: query} from combination_queries. counts: the reads covering every
+    position, then one count per combination in the same order; None when the
+    server failed.
     No share is given on fewer than min_coverage reads: a note says how many there are.
+    Besides the rows that are drawn, the result holds "reads_by": the reads of
+    every combination, {frozenset of positions: reads}.
     """
     if counts is None:
         return {"note": "the data server could not be asked"}
@@ -1604,11 +1667,13 @@ def together_from_counts(compared, left_out, combinations, counts, min_coverage)
         word = "read covers" if covering == 1 else "reads cover"
         return {"note": f"{covering:,} {word} all the pinned positions, fewer than the minimum "
                         f"of {min_coverage:,}, so they cannot be compared"}
+    reads = dict(zip(combinations, counts[1:]))
     return {
         "positions": [pin["position"] for pin in compared],
         "covering": covering,
         "left_out": [pin["label"] for pin in left_out],
-        **top_combinations(dict(zip(combinations, counts[1:])), covering),
+        "reads_by": reads,
+        **top_combinations(reads, covering),
     }
 
 
@@ -1656,6 +1721,36 @@ def fetch_clinical_month(region, date_from_str, date_to_str, min_proportion=0.01
             "places": places, "mutations": mutations}
 
 
+@st.cache_data(ttl=3600)
+def fetch_clinical_lineage_counts(region, date_from_str, date_to_str):
+    """
+    The lineage name of every clinical sequence of one stretch of dates, counted:
+    [(lineage name, sequences)]. The names are the ones Nextclade gave the
+    sequences. region "World" means no region filter. None when the server could
+    not be asked.
+    """
+    params = {"dateFrom": date_from_str, "dateTo": date_to_str, "fields": "nextcladePangoLineage"}
+    if region != "World":
+        params["region"] = region
+
+    async def _fetch():
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as session:
+            async with session.get(
+                f"{CLINICAL_LAPIS}/sample/aggregated", params=params,
+                headers={"accept": "application/json"},
+            ) as response:
+                if response.status != 200:
+                    return None
+                rows = (await response.json()).get("data", [])
+                return [(row.get("nextcladePangoLineage"), row.get("count", 0)) for row in rows]
+
+    try:
+        return asyncio.run(_fetch())
+    except Exception as e:
+        logger.warning(f"fetch_clinical_lineage_counts error: {e}")
+        return None
+
+
 def seen_together(assay, pins, location, month, last_day, min_coverage):
     """
     What build_assay_block_html draws as "on the same read" for one assay: asks
@@ -1676,7 +1771,7 @@ def seen_together(assay, pins, location, month, last_day, min_coverage):
     counts = fetch_read_counts(
         location, date_from_str, date_to_str, (cover, *combinations.values())
     )
-    return together_from_counts(compared, left_out, list(combinations), counts, min_coverage)
+    return together_from_counts(compared, left_out, combinations, counts, min_coverage)
 
 
 @st.cache_data(ttl=3600)
@@ -2957,7 +3052,7 @@ def app():
                 clinical_month = fetch_clinical_month(
                     clinical_choice, *month_date_range(shown_month, date_to), LOOKUP_FLOOR
                 )
-            table_columns = []
+            tree_assays = []
             for assay in assays:
                 facts = assay_mutations(
                     assay, roles, time_series, shown_month, mismatch_threshold,
@@ -2968,12 +3063,12 @@ def app():
                     assay, roles, time_series, all_months, mismatch_threshold,
                     three_prime_n, min_coverage,
                 )
-                together = None
-                if same_read:
-                    together = seen_together(
-                        assay, [pin for pin in positions if pin["differ"] >= detect_threshold],
-                        location_filter, shown_month, last_day, min_coverage,
-                    )
+                # asked for every assay: the picture draws it when chosen, the tree always uses it
+                combinations = seen_together(
+                    assay, [pin for pin in positions if pin["differ"] >= detect_threshold],
+                    location_filter, shown_month, last_day, min_coverage,
+                )
+                together = combinations if same_read else None
                 clinical = None
                 if clinical_choice != CLINICAL_OFF:
                     clinical = clinical_for_assay(
@@ -2991,27 +3086,51 @@ def app():
                         positions, facts, shown_month, detect_threshold
                     )
                     components.html(mutations_html, height=mutations_height, scrolling=True)
-                table_columns.extend(
-                    {**pin, "assay": assay["name"]}
-                    for pin in positions if pin["differ"] >= detect_threshold
-                )
+                pins_shown = [pin for pin in positions if pin["differ"] >= detect_threshold]
+                piece_letters = {
+                    position: letter for piece in assay["pieces"]
+                    for position, letter in piece.get("PrimerLetters", {}).items()
+                }
+                tree_assays.append({
+                    "name": assay["name"], "pins": pins_shown, "together": combinations,
+                    "spec": tuple((pin["position"], pin["mutations"][0][0],
+                                   piece_letters.get(pin["position"], pin["mutations"][0][0]))
+                                  for pin in pins_shown),
+                })
                 assay_links.append((
                     assay["name"],
                     mutations_on_pieces(time_series, assay["pieces"]),
                     [pin["position"] for pin in positions if pin["differ"] >= detect_threshold],
                 ))
 
-            # which lineages carry what the pins show
-            if table_columns:
-                lineage_table_rows, recent_years = load_lineage_marks(
-                    tuple(tuple(column["mutations"]) for column in table_columns)
-                )
-                if lineage_table_rows:
-                    table_html, table_height = build_lineage_table_html(
-                        lineage_table_rows, table_columns, recent_years, shown_month
+            # the summary: the lineages as a tree, against every assay
+            tree_rows = load_lineage_tree(tuple(entry["spec"] for entry in tree_assays))
+            if tree_rows:
+                clinical_title, lineage_counts = None, None
+                if clinical_choice != CLINICAL_OFF:
+                    lineage_counts = fetch_clinical_lineage_counts(
+                        clinical_choice, *month_date_range(shown_month, date_to)
                     )
-                    with st.expander("Lineages that carry these mutations"):
-                        components.html(table_html, height=table_height, scrolling=True)
+                    clinical_title = (f"Clinical sequences · {clinical_choice} · "
+                                      f"{datetime.strptime(shown_month, '%Y-%m').strftime('%B %Y')}")
+                for row in tree_rows:
+                    row["cells"] = [
+                        {"differences": differences,
+                         "mutations": ", ".join(text for _, text in differences),
+                         "reads": reads_with_pattern(
+                             {position for position, _ in differences}, entry["pins"], entry["together"])}
+                        for differences, entry in zip(row["differences"], tree_assays)
+                    ]
+                    row["clinical"] = None
+                    if clinical_title:
+                        row["clinical"] = (clinical_family_text(row["family"], lineage_counts)
+                                           if lineage_counts is not None
+                                           else "the clinical server could not be asked")
+                st.subheader("Lineages against the assays")
+                tree_html, tree_height = build_lineage_tree_html(
+                    tree_rows, [entry["name"] for entry in tree_assays], shown_month, clinical_title
+                )
+                components.html(tree_html, height=tree_height, scrolling=True)
 
     # the heatmap and the summary repeat what the assay blocks show (shares per month,
     # status, reads, position); they stay for primer sets, which have no assay blocks

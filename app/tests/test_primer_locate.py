@@ -25,17 +25,20 @@ from subpages.primer_probe_checker import (
     wasap_mutations_url,
     sampling_date_range,
     assay_block_legend_html,
-    build_lineage_table_html,
     clade_first_lineages,
+    build_lineage_tree_html,
+    clade_rank,
     clade_year,
+    clades_newer_than_tracked,
+    clinical_family_text,
     clinical_caption,
     clinical_for_assay,
     clinical_time_series,
     dashboard_dates,
     combination_queries,
+    lineage_differences,
     lineage_rows,
-    recent_clade_years,
-    row_carries,
+    reads_with_pattern,
     assay_mutations,
     group_assays,
     latest_month_with_data,
@@ -624,90 +627,112 @@ TRACKED = ["XFG", "KP.3", "XEC", "ST.1"]
 
 
 class TestLineageRows:
-    def test_the_year_in_a_clade_name(self):
+    def test_the_year_and_the_order_of_clade_names(self):
         assert clade_year("25C") == 25 and clade_year("26A") == 26
         assert clade_year("recombinant") is None and clade_year("") is None and clade_year(None) is None
+        assert clade_rank("26A") > clade_rank("25I") > clade_rank("25C") > clade_rank("recombinant")
 
-    def test_recent_means_the_two_latest_years_in_the_file(self):
-        assert recent_clade_years(LINEAGES) == [25, 26]
-        with_27 = dict(LINEAGES, NEW=_lineage("XFG", "27A"))
-        assert recent_clade_years(with_27) == [26, 27]
-        assert recent_clade_years({"XYZ": _lineage("", "recombinant")}) == []
+    def test_the_very_new_clades_are_those_named_after_every_tracked_one(self):
+        # the tracked variants reach 25C (XFG, ST.1); PE.1's 25D and XFG.1.1's 26A are newer
+        assert clades_newer_than_tracked(LINEAGES, TRACKED) == {"25D", "26A"}
+        assert clades_newer_than_tracked(LINEAGES, TRACKED + ["PE.1"]) == {"26A"}
+        assert clades_newer_than_tracked(LINEAGES, []) == {"24C", "24F", "25C", "25D", "26A"}
 
-    def test_the_first_lineage_of_each_recent_clade(self):
-        assert clade_first_lineages(LINEAGES, [25, 26]) == {
+    def test_the_first_lineage_of_each_given_clade(self):
+        assert clade_first_lineages(LINEAGES, {"25C", "25D", "26A"}) == {
             "25C": ["XFG"], "25D": ["PE.1"], "26A": ["XFG.1.1"]}
 
-    def test_rows_are_the_tracked_variants_and_the_clade_firsts(self):
-        rows = lineage_rows(LINEAGES, TRACKED, [25, 26])
-        assert [(r["name"], r["depth"]) for r in rows] == [
-            ("XFG", 0), ("XFG.1.1", 1), ("ST.1", 1), ("KP.3", 0), ("PE.1", 1), ("XEC", 0)]
-        by_name = {r["name"]: r for r in rows}
-        assert [n for n, r in by_name.items() if r["tracked"]] == ["XFG", "ST.1", "KP.3", "XEC"]
-        assert [n for n, r in by_name.items() if r["recent"]] == ["XFG", "XFG.1.1", "ST.1", "PE.1"]
-        assert by_name["PE.1"]["clade"] == "25D"
-
-    def test_a_row_stands_for_the_lineages_of_its_clade_nearest_to_it(self):
-        by_name = {r["name"]: r for r in lineage_rows(LINEAGES, TRACKED, [25, 26])}
-        assert sorted(by_name["XFG"]["members"]) == ["XFG", "XFG.1", "XFG.6"]   # not ST.1, not 26A
-        assert sorted(by_name["XFG.1.1"]["members"]) == ["XFG.1.1", "XFG.1.1.1"]
-        assert by_name["ST.1"]["members"] == ["ST.1"]
-        assert by_name["KP.3"]["members"] == ["KP.3"]                           # an older clade: itself only
+    def test_rows_are_the_tracked_variants_and_the_new_clades(self):
+        rows = lineage_rows(LINEAGES, TRACKED, {"25D", "26A"})
+        assert [(r["name"], r["depth"], r["last"]) for r in rows] == [
+            ("XFG", 0, False), ("XFG.1.1", 1, False), ("ST.1", 1, True),
+            ("KP.3", 0, False), ("PE.1", 1, True), ("XEC", 0, False)]
+        assert [r["name"] for r in rows if r["new"]] == ["XFG.1.1", "PE.1"]
 
     def test_a_tracked_name_missing_from_the_file_still_gets_a_row(self):
-        rows = lineage_rows(LINEAGES, TRACKED + ["ZZ.9"], [25, 26])
-        assert rows[-1]["name"] == "ZZ.9" and rows[-1]["in_file"] is False and rows[-1]["tracked"]
-
-    def test_all_some_or_none_of_a_row_carry_a_mutation(self):
-        assert row_carries(["XFG", "XFG.1", "XFG.6"], ["T28297C"], LINEAGES) == "all"
-        assert row_carries(["XFG.1.1", "XFG.1.1.1"], ["T28297C"], LINEAGES) == "some"
-        assert row_carries(["KP.3"], ["T28297C"], LINEAGES) == "none"
-
-    def test_one_column_for_several_letters_at_a_position(self):
-        assert row_carries(["XEC"], ["C28291T", "C28291A"], LINEAGES) == "all"
-        assert row_carries(["XEC"], ["G29229C", "G29229A", "G29229T"], LINEAGES) == "none"
+        rows = lineage_rows(LINEAGES, TRACKED + ["ZZ.9"], {"26A"})
+        assert rows[-1]["name"] == "ZZ.9" and rows[-1]["in_file"] is False
 
 
-class TestLineageTable:
-    COLUMNS = [
-        {"assay": "N1", "label": "T28297C", "piece": "N1-F", "role": "forward", "differ": 0.75, "colour": "red"},
-        {"assay": "N1", "label": "C28311T", "piece": "N1-P", "role": "probe", "differ": 1.0, "colour": "red"},
-        {"assay": "N2", "label": "G29229A/T", "piece": "N2-R", "role": "reverse", "differ": 0.031, "colour": "grey"},
+class TestLineageAgainstAssay:
+    """N1's three pinned positions: the forward primer has C and T, the probe C."""
+    PINS = [{"position": 28291, "mutations": ["C28291A"], "label": "C28291A", "differ": 0.028},
+            {"position": 28297, "mutations": ["T28297C"], "label": "T28297C", "differ": 0.48},
+            {"position": 28311, "mutations": ["C28311T"], "label": "C28311T", "differ": 1.0}]
+    LETTERS = {28291: "C", 28297: "T", 28311: "C"}
+
+    def test_where_a_lineage_differs_from_the_assay(self):
+        assert lineage_differences(["C28311T", "T28297C", "A100G"], self.PINS, self.LETTERS) == [
+            (28297, "T28297C"), (28311, "C28311T")]
+        assert lineage_differences(["C28311T"], self.PINS, self.LETTERS) == [(28311, "C28311T")]
+        assert lineage_differences([], self.PINS, self.LETTERS) == []
+
+    def test_an_updated_piece_fits_the_lineage_that_has_the_mutation(self):
+        letters = dict(self.LETTERS)
+        letters[28311] = "T"                      # a probe redesigned for C28311T
+        assert lineage_differences(["C28311T"], self.PINS, letters) == []
+        assert lineage_differences([], self.PINS, letters) == [(28311, "C at 28,311")]
+
+    def test_a_degenerate_base_fits_both_letters(self):
+        letters = dict(self.LETTERS)
+        letters[28297] = "Y"
+        assert lineage_differences(["T28297C"], self.PINS, letters) == []
+
+    TOGETHER = {"positions": [28291, 28297, 28311], "covering": 1000, "left_out": [],
+                "reads_by": {frozenset({28297, 28311}): 480, frozenset({28311}): 490,
+                             frozenset({28291, 28311}): 28, frozenset(): 2},
+                "rows": [], "others": (0, 0.0)}
+
+    def test_the_reads_that_show_a_lineage_s_pattern(self):
+        assert reads_with_pattern({28297, 28311}, self.PINS, self.TOGETHER) == "48% of reads"
+        assert reads_with_pattern({28311}, self.PINS, self.TOGETHER) == "49% of reads"
+        assert reads_with_pattern({28291, 28297}, self.PINS, self.TOGETHER) == "0% of reads"
+        assert reads_with_pattern(set(), self.PINS, self.TOGETHER) == ""
+
+    def test_positions_that_cannot_be_compared_are_given_one_by_one(self):
+        note = {"note": "4 reads cover all the pinned positions"}
+        assert reads_with_pattern({28297}, self.PINS, note) == "48% of reads"
+        assert reads_with_pattern({28291, 28297}, self.PINS, note) == (
+            "C28291A 2.8% · T28297C 48% of reads, each counted alone")
+
+    def test_how_common_a_lineage_is_among_clinical_sequences(self):
+        counts = [("TA.1", 70), ("ST.1", 41), ("XEC.4", 9), (None, 5), ("PE.1", 155)]
+        assert clinical_family_text(["XFG", "TA.1", "ST.1", "TK.1"], counts) == "40% · 111 of 280 sequences"
+        assert clinical_family_text(["BA.3.2"], counts) == "0% · 0 of 280 sequences"
+        assert clinical_family_text(["XFG"], []) == "no sequences"
+
+
+class TestLineageTree:
+    ROWS = [
+        {"name": "XFG", "clade": "25C", "new": False, "depth": 0, "last": False, "in_file": True,
+         "cells": [{"differences": [(28297, "T28297C"), (28311, "C28311T")],
+                    "mutations": "T28297C, C28311T", "reads": "48% of reads"},
+                   {"differences": [], "mutations": "", "reads": ""}],
+         "clinical": "40% · 111 of 280 sequences"},
+        {"name": "XFG.1.1", "clade": "26A", "new": True, "depth": 1, "last": True, "in_file": True,
+         "cells": [{"differences": [(28297, "T28297C"), (28311, "C28311T")],
+                    "mutations": "T28297C, C28311T", "reads": "48% of reads"},
+                   {"differences": [], "mutations": "", "reads": ""}],
+         "clinical": "2.1% · 6 of 280 sequences"},
+        {"name": "ZZ.9", "clade": None, "new": False, "depth": 0, "last": False, "in_file": False,
+         "clinical": None},
     ]
 
-    def _table(self, tracked=TRACKED):
-        rows = []
-        for row in lineage_rows(LINEAGES, tracked, [25, 26]):
-            members = row.pop("members")
-            row["marks"] = [row_carries(members, m, LINEAGES)
-                            for m in (["T28297C"], ["C28311T"], ["G29229A", "G29229T"])]
-            rows.append(row)
-        return build_lineage_table_html(rows, self.COLUMNS, [25, 26], "2026-10")
-
-    def test_table_holds_the_lineages_the_clades_and_the_columns(self):
-        html, height = self._table()
-        for text in ("XFG.1.1", "ST.1", "PE.1", "26A", "25D", "24F", "T28297C", "G29229A/T",
-                     "N1-F · forward primer", "75% of reads", "3.1% of reads",
-                     "4 officially tracked variants", "clade named in 2025 or 2026",
-                     "one column per pin of October 2026"):
+    def test_the_tree_holds_the_lineages_the_numbers_and_the_reads(self):
+        html, height = build_lineage_tree_html(self.ROWS, ["N1", "N2"], "2026-11")
+        for text in ("XFG.1.1", "26A", "T28297C, C28311T", "48% of reads", "└",
+                     "N1 · bases that differ", "N2 · bases that differ",
+                     "pinned positions and reads of November 2026", "not in the lineage file"):
             assert text in html, text
-        assert height == 230 + 34 * 6
+        assert "tracked" not in html.lower()
+        assert "Clinical" not in html and "111 of 280" not in html
+        assert height == 120 + 34 * 3
 
-    def test_a_tracked_variant_is_bold_and_an_untracked_one_is_not(self):
-        html, _ = self._table()
-        assert 'font-weight:700;">ST.1<' in html and 'font-weight:400;">PE.1<' in html
-
-    def test_the_half_mark_is_explained_only_when_one_is_drawn(self):
-        html, _ = self._table()
-        assert "some lineages of its clade carry it</span>" in html    # XFG.1.1 is mixed for T28297C
-        rows = [{"name": "XEC", "clade": "24F", "tracked": True, "recent": False, "depth": 0,
-                 "in_file": True, "marks": ["none", "all", "none"]}]
-        html, _ = build_lineage_table_html(rows, self.COLUMNS, [25, 26], "2026-10")
-        assert "some lineages of its clade carry it</span>" not in html
-
-    def test_a_missing_tracked_name_says_so(self):
-        html, _ = self._table(TRACKED + ["ZZ.9"])
-        assert "ZZ.9" in html and "not in the lineage file" in html
+    def test_a_clinical_column_only_when_it_is_asked_for(self):
+        html, _ = build_lineage_tree_html(self.ROWS, ["N1", "N2"], "2026-11",
+                                          "Clinical sequences · Europe · November 2026")
+        assert "Clinical sequences · Europe · November 2026" in html
+        assert "40% · 111 of 280 sequences" in html
 
 
 class TestAssayBlock:
@@ -861,7 +886,7 @@ class TestSeenTogether:
         assert [p["position"] for p in left_out] == [10]       # the hollow pin is in neither list
 
     PINS = [{"position": 29164, "label": "T29164C"}, {"position": 29229, "label": "G29229A/T"}]
-    COMBINATIONS = [frozenset(), frozenset({29229}), frozenset({29164}), frozenset({29164, 29229})]
+    COMBINATIONS = combination_queries([(29164, "T"), (29229, "G")])[1]
 
     def test_no_share_on_a_handful_of_reads(self):
         """The case of 18 Dec: N2 read '100%' on the 4 reads that cover both positions."""
@@ -882,6 +907,8 @@ class TestSeenTogether:
         assert got["left_out"] == ["C29215T"]
         assert [sorted(r["differ_at"]) for r in got["rows"]] == [[], [29229], [29164]]
         assert got["others"] == (1, pytest.approx(0.002))
+        # the reads of every combination are kept, for the summary tree
+        assert got["reads_by"][frozenset({29164, 29229})] == 10 and len(got["reads_by"]) == 4
 
     def test_the_days_of_a_month(self):
         from datetime import date
