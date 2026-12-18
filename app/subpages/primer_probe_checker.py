@@ -2327,7 +2327,10 @@ def app():
     for key, value in SETTING_DEFAULTS.items():
         st.session_state.setdefault(key, value)
 
-    with st.container(key="ppc_settings"):
+    # the panel stays in view while scrolling; the month picker is added to it further
+    # down, once the months with enough reads are known
+    settings_panel = st.container(key="ppc_settings")
+    with settings_panel:
         head, reset = st.columns([5, 1])
         with head:
             st.markdown(
@@ -2447,16 +2450,18 @@ def app():
             last_day = min(site_last, date_to) if site_last else date_to
             if st.session_state.get("ppc_month_shown") not in months_to_pick:
                 st.session_state.pop("ppc_month_shown", None)
-            shown_month = st.radio(
-                "Month shown",
-                months_to_pick,
-                index=len(months_to_pick) - 1,
-                format_func=lambda m: month_option_label(m, site_first, last_day),
-                horizontal=True,
-                key="ppc_month_shown",
-                help=f"Months in the chosen dates with at least {min_coverage:,} reads. "
-                     "The pins, the heading and the table show this month; the rows show every month.",
-            )
+            with settings_panel:
+                shown_month = st.radio(
+                    "Month shown",
+                    months_to_pick,
+                    index=len(months_to_pick) - 1,
+                    format_func=lambda m: month_option_label(m, site_first, last_day),
+                    horizontal=True,
+                    key="ppc_month_shown",
+                    help=f"Months in the chosen dates with at least {min_coverage:,} reads. "
+                         "The pins, the headings and the tables show this month; "
+                         "the rows under the letters show every month.",
+                )
             st.caption(
                 f"{month_option_label(shown_month, site_first, last_day)} · {selected_location} · "
                 f"one pin per position where at least {detect_threshold:.1%} of the reads differ "
