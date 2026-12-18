@@ -16,11 +16,16 @@ from subpages.primer_probe_checker import (
     merge_by_position,
     months_with_reads_until_last,
     pin_colour,
+    pins_to_compare,
+    read_clauses,
+    together_from_counts,
+    top_combinations,
     sampling_date_range,
     assay_block_legend_html,
     build_lineage_table_html,
     clade_first_lineages,
     clade_year,
+    combination_queries,
     lineage_rows,
     recent_clade_years,
     row_carries,
@@ -28,6 +33,7 @@ from subpages.primer_probe_checker import (
     group_assays,
     latest_month_with_data,
     month_option_label,
+    month_date_range,
     months_with_enough_reads,
     mutations_reaching,
     pooled_shares,
@@ -747,7 +753,7 @@ class TestAssayBlock:
         for text in ("N1-F", "N1-P", "N1-R", "C28311T · 100%", "T28297C · 64%",
                      "Nov 2026", "28,287–28,358 · 72 bases"):
             assert text in html, text
-        assert height == 272 + 20 * 1
+        assert height == 296 + 20 * 1
 
     def test_the_picture_holds_no_table(self, reference):
         html, _ = self._block(_series(C28311T=1.0, T28297C=0.64), reference)
@@ -800,10 +806,121 @@ class TestAssayBlock:
     def test_block_without_mutations(self, reference):
         html, height = self._block({}, reference)
         assert "forward primer: none · probe: none · reverse primer: none" in html
-        assert height == 272 + 20 * 1
+        assert height == 296 + 20 * 1
         table, table_height = self._table({})
         assert "No position where 1.0% of the reads differ from a piece in November 2026." in table
         assert table_height == 30 + 10
+
+
+class TestSeenTogether:
+    """The numbers are those measured on the data server for N1, October 2026."""
+
+    def test_how_one_base_is_asked(self):
+        assert read_clauses(28297, "T") == ("28297T", "!28297T & !28297N")
+        assert read_clauses(100, "Y") == ("(100C | 100T)", "!100C & !100T & !100N")
+
+    def test_one_question_per_combination_and_one_for_the_cover(self):
+        cover, combinations = combination_queries([(28297, "T"), (28311, "C")])
+        assert cover == "!28297N & !28311N"
+        assert combinations == {
+            frozenset(): "28297T & 28311C",
+            frozenset({28311}): "28297T & !28311C & !28311N",
+            frozenset({28297}): "!28297T & !28297N & 28311C",
+            frozenset({28297, 28311}): "!28297T & !28297N & !28311C & !28311N",
+        }
+        assert len(combination_queries([(1, "A"), (2, "C"), (3, "G")])[1]) == 8
+
+    def test_the_combinations_with_the_most_reads(self):
+        reads = {frozenset({28297, 28311}): 2213233, frozenset({28311}): 713867,
+                 frozenset({28297}): 5000, frozenset(): 2564}
+        found = top_combinations(reads, 2934664)
+        assert [(sorted(r["differ_at"]), r["reads"]) for r in found["rows"]] == [
+            ([28297, 28311], 2213233), ([28311], 713867), ([28297], 5000)]
+        assert found["rows"][0]["share"] == pytest.approx(0.7542, abs=1e-4)
+        assert found["others"][0] == 1 and found["others"][1] == pytest.approx(2564 / 2934664)
+
+    def test_a_combination_without_reads_is_never_listed(self):
+        found = top_combinations({frozenset({1}): 90, frozenset({2}): 0, frozenset(): 10}, 100)
+        assert [sorted(r["differ_at"]) for r in found["rows"]] == [[1], []]
+        assert found["others"] == (0, 0.0)
+
+    def test_at_most_four_pins_are_compared_the_highest_first(self):
+        pins = [{"position": p, "differ": d, "colour": c, "label": f"X{p}Y"} for p, d, c in (
+            (10, 0.02, "grey"), (20, 0.90, "red"), (30, 0.30, "grey"),
+            (40, 0.05, "grey"), (50, 0.60, "red"), (60, 0.99, "hollow"))]
+        compared, left_out = pins_to_compare(pins)
+        assert [p["position"] for p in compared] == [20, 30, 40, 50]
+        assert [p["position"] for p in left_out] == [10]       # the hollow pin is in neither list
+
+    PINS = [{"position": 29164, "label": "T29164C"}, {"position": 29229, "label": "G29229A/T"}]
+    COMBINATIONS = [frozenset(), frozenset({29229}), frozenset({29164}), frozenset({29164, 29229})]
+
+    def test_no_share_on_a_handful_of_reads(self):
+        """The case of 18 Dec: N2 read '100%' on the 4 reads that cover both positions."""
+        got = together_from_counts(self.PINS, [], self.COMBINATIONS, [4, 4, 0, 0, 0], 1000)
+        assert got == {"note": "4 reads cover all the pinned positions, fewer than the minimum "
+                               "of 1,000, so they cannot be compared"}
+
+    def test_no_read_or_no_answer(self):
+        assert together_from_counts(self.PINS, [], self.COMBINATIONS, [0, 0, 0, 0, 0], 1000) == {
+            "note": "no read covers all the pinned positions, so they cannot be compared"}
+        assert together_from_counts(self.PINS, [], self.COMBINATIONS, None, 1000) == {
+            "note": "the data server could not be asked"}
+
+    def test_enough_reads_give_the_rows(self):
+        got = together_from_counts(self.PINS, [{"label": "C29215T"}], self.COMBINATIONS,
+                                   [5000, 4700, 150, 140, 10], 1000)
+        assert got["positions"] == [29164, 29229] and got["covering"] == 5000
+        assert got["left_out"] == ["C29215T"]
+        assert [sorted(r["differ_at"]) for r in got["rows"]] == [[], [29229], [29164]]
+        assert got["others"] == (1, pytest.approx(0.002))
+
+    def test_the_days_of_a_month(self):
+        from datetime import date
+        assert month_date_range("2026-10") == ("2026-10-01", "2026-10-31")
+        assert month_date_range("2026-11", date(2026, 11, 28)) == ("2026-11-01", "2026-11-28")
+        assert month_date_range("2026-10", date(2026, 11, 28)) == ("2026-10-01", "2026-10-31")
+
+    TOGETHER = {
+        "positions": [28291, 28297, 28311], "covering": 2934664, "left_out": [],
+        "rows": [{"differ_at": {28297, 28311}, "reads": 2213233, "share": 0.7542},
+                 {"differ_at": {28311}, "reads": 713867, "share": 0.2433}],
+        "others": (2, 0.0026),
+    }
+
+    def _block(self, reference, together):
+        series = _series(C28311T=1.0, T28297C=0.75, C28291A=0.015)
+        assay, _, positions, roles = _n1(series)
+        history = assay_history(assay, roles, series, ["2026-11"], 0.5, 5, 1000)
+        return build_assay_block_html(assay, positions, history, roles, reference,
+                                      "2026-11", 5, 0.01, together)
+
+    def test_the_rows_replace_the_month_rows(self, reference):
+        html, height = self._block(reference, self.TOGETHER)
+        for text in ("On the same read · November 2026 · 2,934,664 reads cover the 3 pinned positions",
+                     ">75%<", ">24%<", 'title="2,213,233 reads"',
+                     "2 other combinations: 0.3% of these reads"):
+            assert text in html, text
+        assert "by month" not in html and "Nov 2026" not in html
+        assert height == 296 + 20 * 3
+
+    def test_by_month_is_drawn_when_nothing_is_passed(self, reference):
+        html, _ = self._block(reference, None)
+        assert "% of reads that differ at that base, by month" in html and "On the same read" not in html
+
+    def test_a_note_when_nothing_can_be_compared(self, reference):
+        html, height = self._block(reference, {"note": "fewer than two pins, nothing to compare"})
+        assert "On the same read · November 2026 · fewer than two pins, nothing to compare" in html
+        assert height == 296
+
+    def test_positions_left_out_are_named(self, reference):
+        html, _ = self._block(reference, dict(self.TOGETHER, left_out=["C28291A"]))
+        assert "not compared: C28291A" in html
+
+    def test_the_legend_explains_the_rows_that_are_drawn(self):
+        assert "month by month" in assay_block_legend_html(0.01, 0.5, 5, 1000)
+        by_read = assay_block_legend_html(0.01, 0.5, 5, 1000, rows="read")
+        assert "a line joins what sits on the same read" in by_read and "month by month" not in by_read
 
 
 class TestDateRange:

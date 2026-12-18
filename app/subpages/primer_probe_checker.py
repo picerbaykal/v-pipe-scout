@@ -11,6 +11,7 @@ Uses two LAPIS endpoints:
 
 import asyncio
 import io
+import itertools
 import logging
 import re
 from datetime import date, datetime, timedelta
@@ -330,6 +331,89 @@ def assay_history(assay, roles, time_series, months, flag_threshold,
     return history
 
 
+TOGETHER_MOST_PINS = 4   # 4 positions = 16 combinations = 17 questions to the data server
+TOGETHER_ROWS = 3        # the combinations with the most reads that are drawn
+
+
+def pins_to_compare(pins, most=TOGETHER_MOST_PINS):
+    """
+    The pins whose positions are compared on single reads, and the ones left out.
+    A pin with too few reads is never compared. When more than `most` remain, the
+    ones with the highest shares are taken. Both lists are ordered by position.
+    """
+    usable = [pin for pin in pins if pin["colour"] != "hollow"]
+    taken = sorted(usable, key=lambda pin: -pin["differ"])[:most]
+    left_out = [pin for pin in usable if pin not in taken]
+    by_position = lambda pin: pin["position"]
+    return sorted(taken, key=by_position), sorted(left_out, key=by_position)
+
+
+def read_clauses(position, piece_letter):
+    """
+    How to ask the data server about one base of a read, as two clauses of an
+    advanced query: (the read matches the piece there, the read differs from it there).
+    "Differs" also requires that the read covers the position (it is not N).
+      read_clauses(28297, "T") -> ("28297T", "!28297T & !28297N")
+      read_clauses(100, "Y")   -> ("(100C | 100T)", "!100C & !100T & !100N")
+    """
+    bases = sorted(IUPAC_BASES.get(piece_letter, piece_letter))
+    if len(bases) == 1:
+        matches = f"{position}{bases[0]}"
+    else:
+        matches = "(" + " | ".join(f"{position}{base}" for base in bases) + ")"
+    differs = " & ".join([f"!{position}{base}" for base in bases] + [f"!{position}N"])
+    return matches, differs
+
+
+def combination_queries(piece_letters):
+    """
+    The questions for one assay. piece_letters: [(position, the piece's letter there)].
+    Returns (cover, combinations): `cover` asks for the reads that cover every
+    position; `combinations` is {frozenset of the positions where the read
+    differs: query}, one entry for each of the 2**n combinations.
+    """
+    cover = " & ".join(f"!{position}N" for position, _ in piece_letters)
+    clauses = [read_clauses(position, letter) for position, letter in piece_letters]
+    combinations = {}
+    for differs_here in itertools.product((False, True), repeat=len(piece_letters)):
+        differ_at = frozenset(
+            position for (position, _), differs in zip(piece_letters, differs_here) if differs
+        )
+        combinations[differ_at] = " & ".join(
+            clause[1] if differs else clause[0] for clause, differs in zip(clauses, differs_here)
+        )
+    return cover, combinations
+
+
+def top_combinations(reads_by_combination, covering, rows=TOGETHER_ROWS):
+    """
+    The combinations with the most reads. reads_by_combination: {frozenset of
+    positions: reads}; covering: the reads that cover every position.
+    Returns {"rows": [{"differ_at", "reads", "share"}], "others": (how many more
+    combinations have reads, their share together)}. A combination without reads
+    is never listed. The share is of `covering`.
+    """
+    found = sorted(
+        ((reads, sorted(differ_at)) for differ_at, reads in reads_by_combination.items() if reads > 0),
+        key=lambda item: (-item[0], item[1]),
+    )
+    share = lambda reads: reads / covering if covering else 0.0
+    return {
+        "rows": [{"differ_at": set(differ_at), "reads": reads, "share": share(reads)}
+                 for reads, differ_at in found[:rows]],
+        "others": (len(found[rows:]), share(sum(reads for reads, _ in found[rows:]))),
+    }
+
+
+def month_date_range(month, last_day=None):
+    """The first and the last day of a month ("2026-10") as "YYYY-MM-DD"; the last is cut at last_day."""
+    first = datetime.strptime(month, "%Y-%m").date()
+    last = (first + relativedelta(months=1)) - timedelta(days=1)
+    if last_day is not None and last_day < last:
+        last = last_day
+    return first.strftime("%Y-%m-%d"), last.strftime("%Y-%m-%d")
+
+
 def format_share(share):
     """48% · 3.0% · <0.1% · 0%: one decimal under 10 %, so small shares stay apart."""
     if share >= 0.0995:
@@ -600,12 +684,20 @@ def build_lineage_table_html(rows, columns, years, month):
 PIN_COLOURS = {"red": "#b42318", "grey": "#6b7480", "hollow": "#6b7480"}
 ROLE_WORDS = {"forward": "forward primer", "probe": "probe", "reverse": "reverse primer"}
 
-def assay_block_legend_html(detect_threshold, flag_threshold, three_prime_n, min_coverage):
+def assay_block_legend_html(detect_threshold, flag_threshold, three_prime_n, min_coverage,
+                            rows="month"):
     """
     The legend above the assay blocks, with the numbers of the settings in use
     written out, so the colour rule can be read (and criticised) on the page.
+    rows: what is drawn under the letters, "month" or "read".
     """
     detect, flag = f"{detect_threshold:.0%}", f"{flag_threshold:.0%}"
+    if rows == "read":
+        below = ("rows below = the kinds of read found: ● the read differs from the primer or probe "
+                 "at that base, ○ it matches, a line joins what sits on the same read")
+    else:
+        below = (f"rows below = % of reads differing at that base, month by month, "
+                 f"a dot = under {detect}")
     zone = "the last base" if three_prime_n == 1 else f"the last {three_prime_n} bases"
 
     def item(mark_style, text):
@@ -620,8 +712,7 @@ def assay_block_legend_html(detect_threshold, flag_threshold, three_prime_n, min
         '<div style="display:flex;gap:20px;flex-wrap:wrap;font-family:sans-serif;font-size:13px;color:#333;">'
         + "".join(items)
         + f'<span style="color:#666;">pin = the month shown · underline = {zone} at a primer\'s 3′ end · '
-          f"top row = reference · rows below = % of reads differing at that base, month by month, "
-          f"a dot = under {detect}</span></div>"
+          f"top row = reference · {below}</span></div>"
     )
 
 
@@ -649,7 +740,7 @@ def describe_assay(assay, pins, roles):
 
 
 def build_assay_block_html(assay, positions, history, roles, reference, month,
-                           three_prime_n, detect_threshold):
+                           three_prime_n, detect_threshold, together=None):
     """
     Draw one dPCR assay letter by letter.
 
@@ -659,10 +750,15 @@ def build_assay_block_html(assay, positions, history, roles, reference, month,
     `history` with the share at each position that reached detect_threshold in
     any month. The table of the mutations is drawn by build_assay_table_html.
     positions: merge_by_position for `month`.
+    together: None draws the month rows. Otherwise the month rows are replaced by
+    what is seen on the same read: a dict with "note" (one line, when nothing can
+    be compared) or with "positions", "covering", "rows", "others" and "left_out"
+    (see top_combinations and pins_to_compare).
     Returns (html, height in px for the frame).
     """
     start, end = assay["start"], assay["end"]
     n = end - start + 1
+    month_label = datetime.strptime(month, "%Y-%m").strftime("%B %Y")
     gutter = 72
 
     def centre(position):
@@ -786,6 +882,56 @@ def build_assay_block_html(assay, positions, history, roles, reference, month,
         for position in columns
     )
 
+    def caption(text):
+        return (f'<div style="position:relative;height:18px;margin-top:10px;">'
+                f'<div style="position:absolute;left:-{gutter}px;top:0;line-height:18px;font-size:11px;'
+                f'color:#666;white-space:nowrap;">{text}</div></div>')
+
+    if together is None:
+        under_letters = (caption("% of reads that differ at that base, by month")
+                         + f'<div style="position:relative;">{guides}{"".join(month_rows)}</div>')
+        n_rows = len(month_rows)
+    elif "note" in together:
+        under_letters = caption(f'On the same read · {month_label} · {together["note"]}')
+        n_rows = 0
+    else:
+        compared = together["positions"]
+        said_first = (f'On the same read · {month_label} · {together["covering"]:,} reads cover the '
+                      f'{len(compared)} pinned positions')
+        if together["left_out"]:
+            said_first += " · not compared: " + ", ".join(together["left_out"])
+        read_rows = []
+        for row in together["rows"]:
+            marks = []
+            for position in compared:
+                place = f"position:absolute;left:{centre(position)};top:5px;width:10px;height:10px;margin-left:-5px;border-radius:50%;"
+                if position in row["differ_at"]:
+                    marks.append(f'<div style="{place}background:#1c2024;"></div>')
+                else:
+                    marks.append(f'<div style="{place}box-sizing:border-box;background:#fff;border:1.5px solid #aab1bb;"></div>')
+            line = ""
+            if len(row["differ_at"]) > 1:
+                first, last = centre(min(row["differ_at"])), centre(max(row["differ_at"]))
+                line = (f'<div style="position:absolute;left:{first};width:calc({last} - {first});'
+                        f'top:9px;height:2px;background:#1c2024;"></div>')
+            read_rows.append(
+                f'<div title="{row["reads"]:,} reads" style="position:relative;height:20px;">'
+                f'<div style="position:absolute;left:-{gutter}px;top:0;width:{gutter - 12}px;line-height:20px;'
+                f'font-size:12px;font-weight:700;color:#1c2024;white-space:nowrap;">{format_share(row["share"])}</div>'
+                f'{line}{"".join(marks)}</div>'
+            )
+        read_guides = "".join(
+            f'<div style="position:absolute;left:{centre(position)};top:0;bottom:0;width:1px;background:#e3e7ee;"></div>'
+            for position in compared
+        )
+        under_letters = caption(said_first) + f'<div style="position:relative;">{read_guides}{"".join(read_rows)}</div>'
+        n_rows = len(read_rows)
+        more, more_share = together["others"]
+        if more:
+            word = "combination" if more == 1 else "combinations"
+            under_letters += caption(f"{more} other {word}: {format_share(more_share)} of these reads")
+            n_rows += 1
+
     colour, said = describe_assay(assay, pins_shown, roles)
     if colour:
         mark = f'<span style="display:inline-block;width:14px;height:14px;border-radius:4px;background:{PIN_COLOURS[colour]};"></span>'
@@ -809,12 +955,12 @@ def build_assay_block_html(assay, positions, history, roles, reference, month,
       <div style="{grid}margin-top:2px;">{reference_row}</div>
       <div style="{grid}margin-top:4px;">{"".join(boxes)}</div>
       <div style="{grid}margin-top:6px;">{"".join(labels)}</div>
-      <div style="position:relative;margin-top:8px;">{guides}{"".join(month_rows)}</div>
+      {under_letters}
     </div>
   </div>
 </div>
 """
-    return html, 272 + 20 * len(month_rows)
+    return html, 296 + 20 * n_rows
 
 
 def build_assay_table_html(positions, facts, month, detect_threshold):
@@ -1164,10 +1310,12 @@ def months_with_reads_until_last(time_series):
 # The share at which the data server is asked for mutations. It is fixed, so that
 # the "Show a pin from" setting never needs a new query: the page filters instead.
 LOOKUP_FLOOR = 0.01
+ROWS_BY_MONTH, ROWS_SAME_READ = "By month", "On the same read"
 SETTING_DEFAULTS = {
     "ppc_show_from": 1,
     "ppc_red_above": 50,
     "ppc_min_coverage": 1000,
+    "ppc_rows_under": ROWS_BY_MONTH,
 }
 # Not settings: the bases underlined at a primer's 3' end, and the share from
 # which the summary of a primer set (which has no assay blocks) says "Watch".
@@ -1234,6 +1382,91 @@ def fetch_primer_mutations(location, positions_tuple, min_proportion=0.01,
     except Exception as e:
         logger.error(f"fetch_primer_mutations error: {e}")
         return None
+
+@st.cache_data(ttl=3600)
+def fetch_read_counts(location, date_from_str, date_to_str, queries):
+    """
+    The number of reads that answer each advanced query, for one site (None = all
+    sites) and one stretch of dates. queries: a tuple of query strings.
+    Returns the counts in the same order, or None when a question failed.
+    """
+    async def _one(session, query):
+        params = {
+            "samplingDateFrom": date_from_str,
+            "samplingDateTo": date_to_str,
+            "advancedQuery": query,
+        }
+        if location:
+            params["locationName"] = location
+        async with session.get(
+            f"{get_wiseloculus_url()}/sample/aggregated",
+            params=params,
+            headers={"accept": "application/json"},
+        ) as response:
+            if response.status != 200:
+                return None
+            rows = (await response.json()).get("data", [])
+            return rows[0].get("count", 0) if rows else 0
+
+    async def _all():
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as session:
+            return await asyncio.gather(*[_one(session, query) for query in queries])
+
+    try:
+        counts = asyncio.run(_all())
+    except Exception as e:
+        logger.warning(f"fetch_read_counts error: {e}")
+        return None
+    return None if any(count is None for count in counts) else list(counts)
+
+
+def together_from_counts(compared, left_out, combinations, counts, min_coverage):
+    """
+    Turn the data server's counts into what build_assay_block_html draws.
+    compared, left_out: from pins_to_compare. combinations: the frozensets of
+    combination_queries, in the order asked. counts: the reads covering every
+    position, then one count per combination; None when the server failed.
+    No share is given on fewer than min_coverage reads: a note says how many there are.
+    """
+    if counts is None:
+        return {"note": "the data server could not be asked"}
+    covering = counts[0]
+    if covering == 0:
+        return {"note": "no read covers all the pinned positions, so they cannot be compared"}
+    if covering < min_coverage:
+        word = "read covers" if covering == 1 else "reads cover"
+        return {"note": f"{covering:,} {word} all the pinned positions, fewer than the minimum "
+                        f"of {min_coverage:,}, so they cannot be compared"}
+    return {
+        "positions": [pin["position"] for pin in compared],
+        "covering": covering,
+        "left_out": [pin["label"] for pin in left_out],
+        **top_combinations(dict(zip(combinations, counts[1:])), covering),
+    }
+
+
+def seen_together(assay, pins, location, month, last_day, min_coverage):
+    """
+    What build_assay_block_html draws as "on the same read" for one assay: asks
+    the data server how many reads show each combination at the pinned positions.
+    pins: the positions that got a pin in `month`.
+    """
+    compared, left_out = pins_to_compare(pins)
+    if len(compared) < 2:
+        return {"note": "fewer than two pins, nothing to compare"}
+    letters = {
+        position: letter
+        for piece in assay["pieces"]
+        for position, letter in piece.get("PrimerLetters", {}).items()
+    }
+    piece_letters = [(pin["position"], letters[pin["position"]]) for pin in compared]
+    cover, combinations = combination_queries(piece_letters)
+    date_from_str, date_to_str = month_date_range(month, last_day)
+    counts = fetch_read_counts(
+        location, date_from_str, date_to_str, (cover, *combinations.values())
+    )
+    return together_from_counts(compared, left_out, list(combinations), counts, min_coverage)
+
 
 @st.cache_data(ttl=3600)
 def fetch_time_series(mutations_tuple, location, date_from_str, date_to_str):
@@ -2451,17 +2684,30 @@ def app():
             if st.session_state.get("ppc_month_shown") not in months_to_pick:
                 st.session_state.pop("ppc_month_shown", None)
             with settings_panel:
-                shown_month = st.radio(
-                    "Month shown",
-                    months_to_pick,
-                    index=len(months_to_pick) - 1,
-                    format_func=lambda m: month_option_label(m, site_first, last_day),
-                    horizontal=True,
-                    key="ppc_month_shown",
-                    help=f"Months in the chosen dates with at least {min_coverage:,} reads. "
-                         "The pins, the headings and the tables show this month; "
-                         "the rows under the letters show every month.",
-                )
+                month_column, rows_column = st.columns([2.2, 1])
+                with month_column:
+                    shown_month = st.radio(
+                        "Month shown",
+                        months_to_pick,
+                        index=len(months_to_pick) - 1,
+                        format_func=lambda m: month_option_label(m, site_first, last_day),
+                        horizontal=True,
+                        key="ppc_month_shown",
+                        help=f"Months in the chosen dates with at least {min_coverage:,} reads. "
+                             "The pins, the headings and the tables show this month.",
+                    )
+                with rows_column:
+                    rows_under = st.radio(
+                        "Rows under the letters",
+                        [ROWS_BY_MONTH, ROWS_SAME_READ],
+                        horizontal=True,
+                        key="ppc_rows_under",
+                        help="By month: the share of reads that differ at each base, for every month. "
+                             f"On the same read: the {TOGETHER_ROWS} combinations of pinned positions "
+                             "found most often on single reads, in the month shown. The data server "
+                             "is asked about them only when this is chosen.",
+                    )
+            same_read = rows_under == ROWS_SAME_READ
             st.caption(
                 f"{month_option_label(shown_month, site_first, last_day)} · {selected_location} · "
                 f"one pin per position where at least {detect_threshold:.1%} of the reads differ "
@@ -2469,7 +2715,8 @@ def app():
             )
             st.markdown(
                 assay_block_legend_html(detect_threshold, mismatch_threshold,
-                                        three_prime_n, min_coverage),
+                                        three_prime_n, min_coverage,
+                                        rows="read" if same_read else "month"),
                 unsafe_allow_html=True,
             )
             all_months = months_with_reads_until_last(time_series)
@@ -2484,9 +2731,15 @@ def app():
                     assay, roles, time_series, all_months, mismatch_threshold,
                     three_prime_n, min_coverage,
                 )
+                together = None
+                if same_read:
+                    together = seen_together(
+                        assay, [pin for pin in positions if pin["differ"] >= detect_threshold],
+                        location_filter, shown_month, last_day, min_coverage,
+                    )
                 block_html, block_height = build_assay_block_html(
                     assay, positions, history, roles, reference, shown_month,
-                    three_prime_n, detect_threshold,
+                    three_prime_n, detect_threshold, together,
                 )
                 components.html(block_html, height=block_height, scrolling=True)
                 # the picture stays in view; the table behind it is folded away
