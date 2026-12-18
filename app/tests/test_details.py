@@ -63,3 +63,34 @@ def test_without_clinical_data_the_rows_are_left_out():
     assert "Wastewater · samples counted" in html and "Clinical ·" not in html
 
 
+
+
+def test_the_links_point_at_the_dashboard_with_the_city_and_the_lineage():
+    """2026-12-08: the wastewater link is the dashboard's variant view (city in
+    `locations`, lineage in `variant`), and beside it the co-occurrence view of
+    the pair the city counted last (city in `locationName`, positions joined by
+    "|", the lower one as the anchor)."""
+    vt = _vt()
+    import datetime
+    dates = (datetime.date(2026, 10, 19), datetime.date(2026, 11, 16))
+    assert vt._ww_link("ST.1", "Zürich (ZH)", dates) == (
+        "https://dashboard.wasap.genspectrum.org/covid/variant"
+        "?locations=Z%C3%BCrich+%28ZH%29&variant=ST.1&date=2026-10-19--2026-11-16")
+    # without dates the dashboard opens its own 90 days
+    assert "date=" not in vt._ww_link("ST.1", "Zürich (ZH)")
+
+    ds = {"pairs": {"per_date": {
+        "2026-09-20": [["11111A+11222C", 0.5, 99, True]],
+        # the day the link takes: its newest. 241T+297G has more reads but a
+        # common mutation (true=False), so the pair of its own comes first
+        "2026-10-03": [["22865T+22883A", 0.43, 1200, True],
+                       ["241T+297G", 0.9, 9000, False]]}}}
+    import html as _html
+    link = _html.unescape(vt._cooc_link(ds, "Zürich (ZH)", dates))  # the href is escaped
+    assert ("https://dashboard.wasap.genspectrum.org/covid/cooccurrence"
+            "?locationName=Z%C3%BCrich+%28ZH%29&positionSource=manual"
+            "&positions=22865%7C22883&anchorPosition=22865"
+            "&date=2026-10-19--2026-11-16") in link
+    assert "22865 + 22883" in link and "3 Oct" in link
+    # a city that counts nothing has no such link
+    assert vt._cooc_link({}, "Basel (BS)") == ""
