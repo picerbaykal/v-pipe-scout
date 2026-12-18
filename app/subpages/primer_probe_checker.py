@@ -331,6 +331,68 @@ def assay_history(assay, roles, time_series, months, flag_threshold,
     return history
 
 
+# Clinical sequences: the open CoV-Spectrum server, the same one the tree's World and
+# Europe links use. Its dates are dateFrom / dateTo and its place is a region.
+CLINICAL_LAPIS = "https://lapis.cov-spectrum.org/open/v2"
+CLINICAL_OFF = "Off"
+CLINICAL_REGIONS = ["Europe", "World"]
+CLINICAL_MIN_SEQUENCES = 30   # a month with fewer says so; no pins are drawn for it
+CLINICAL_BLUE = "#1d4ed8"
+
+
+def clinical_time_series(entries, month):
+    """
+    The clinical server's mutation list in the shape the page keeps wastewater in:
+    {mutation: {month: {"proportion", "coverage", "count"}}}. The "coverage" is the
+    number of sequences with a call at that position.
+    """
+    series = {}
+    for entry in entries:
+        coverage = entry.get("coverage") or 0
+        count = entry.get("count") or 0
+        if not entry.get("mutation") or coverage <= 0:
+            continue
+        series[entry["mutation"]] = {
+            month: {"proportion": count / coverage, "coverage": coverage, "count": count}
+        }
+    return series
+
+
+def clinical_caption(region, month, sequences, places):
+    """
+    The line above the clinical pins: the source, the region, the month, how many
+    sequences, and where most of them come from (every place with at least 5%).
+    places: [(name, sequences)], largest first.
+    """
+    month_label = datetime.strptime(month, "%Y-%m").strftime("%B %Y")
+    text = f"Clinical sequences · {region} · {month_label} · {sequences:,} sequences"
+    main = [f"{name} {count / sequences:.0%}" for name, count in places
+            if sequences and count / sequences >= 0.05]
+    if main:
+        text += " (" + ", ".join(main) + ")"
+    return text + " · share of sequences that differ"
+
+
+def clinical_for_assay(assay, roles, month, clinical, detect_threshold, flag_threshold, three_prime_n):
+    """
+    What build_assay_block_html draws under one assay from clinical sequences.
+    clinical: {"region", "sequences", "places", "mutations"} for the month, or
+    None when the server could not be asked.
+    """
+    if clinical is None:
+        return {"caption": "Clinical sequences", "note": "the clinical server could not be asked"}
+    caption = clinical_caption(clinical["region"], month, clinical["sequences"], clinical["places"])
+    if clinical["sequences"] < CLINICAL_MIN_SEQUENCES:
+        return {"caption": caption,
+                "note": f"fewer than {CLINICAL_MIN_SEQUENCES} sequences, so no pins are drawn"}
+    series = clinical_time_series(clinical["mutations"], month)
+    facts = assay_mutations(assay, roles, series, month, flag_threshold, three_prime_n,
+                            CLINICAL_MIN_SEQUENCES)
+    positions = merge_by_position(facts, flag_threshold, CLINICAL_MIN_SEQUENCES)
+    return {"caption": caption,
+            "pins": [pin for pin in positions if pin["differ"] >= detect_threshold]}
+
+
 TOGETHER_MOST_PINS = 4   # 4 positions = 16 combinations = 17 questions to the data server
 TOGETHER_ROWS = 3        # the combinations with the most reads that are drawn
 
@@ -685,11 +747,12 @@ PIN_COLOURS = {"red": "#b42318", "grey": "#6b7480", "hollow": "#6b7480"}
 ROLE_WORDS = {"forward": "forward primer", "probe": "probe", "reverse": "reverse primer"}
 
 def assay_block_legend_html(detect_threshold, flag_threshold, three_prime_n, min_coverage,
-                            rows="month"):
+                            rows="month", clinical=False):
     """
     The legend above the assay blocks, with the numbers of the settings in use
     written out, so the colour rule can be read (and criticised) on the page.
     rows: what is drawn under the letters, "month" or "read".
+    clinical: the pins of clinical sequences are drawn too.
     """
     detect, flag = f"{detect_threshold:.0%}", f"{flag_threshold:.0%}"
     if rows == "read":
@@ -708,12 +771,78 @@ def assay_block_legend_html(detect_threshold, flag_threshold, three_prime_n, min
     if detect_threshold <= flag_threshold:
         items.append(item("background:#6b7480;", f"{detect} to {flag}"))
     items.append(item("border:2px solid #6b7480;", f"fewer than {min_coverage:,} reads"))
+    if clinical:
+        items.insert(0, "<span><b>Pins pointing up: wastewater</b></span>")
+        items.append(f'<span><b style="color:{CLINICAL_BLUE};">Pins pointing down: clinical sequences</b></span>')
+        items.append(item(f"background:{CLINICAL_BLUE};",
+                          f"share of sequences that differ at that base, from {detect}"))
     return (
         '<div style="display:flex;gap:20px;flex-wrap:wrap;font-family:sans-serif;font-size:13px;color:#333;">'
         + "".join(items)
         + f'<span style="color:#666;">pin = the month shown · underline = {zone} at a primer\'s 3′ end · '
           f"top row = reference · {below}</span></div>"
     )
+
+
+def pin_height(pin):
+    """The length of a pin's stem in px: 16 for a share of 0, 88 for 100%."""
+    return 16 + round(pin["differ"] * 72)
+
+
+def pin_label_places(pins, start, n):
+    """
+    Where each pin's label goes, so that labels stay inside the picture and
+    apart from each other. pins: ordered by position; start, n: the first
+    position of the assay and its length. Returns one dict per pin:
+      left: the label is written to the left of the pin (else to the right),
+      lift: px to move the label away from the letters.
+    A label goes left near the right edge, or to make room for a close pin that
+    follows, but never within the first 12 bases, where it would be cut off.
+    When two pins at most 5 bases apart both have their label on the right, the
+    first label would run into the second pin's head: it is lifted past that head.
+    """
+    places = []
+    for i, pin in enumerate(pins):
+        offset = pin["position"] - start
+        followed_closely = i + 1 < len(pins) and pins[i + 1]["position"] - pin["position"] <= 12
+        places.append({"left": offset > n * 0.8 or (followed_closely and offset >= 12), "lift": 0})
+    for i in range(len(pins) - 1):
+        here, after = pins[i], pins[i + 1]
+        taller_by = pin_height(here) - pin_height(after)
+        if (after["position"] - here["position"] <= 5
+                and not places[i]["left"] and not places[i + 1]["left"]
+                and taller_by < 18):
+            places[i]["lift"] = 18 + max(0, -taller_by)
+    return places
+
+
+def draw_pins(pins, start, n, colour_of, down=False, unit="reads"):
+    """
+    The pins of one source as html: a stem, a head and a label per pin.
+    Up (wastewater): they stand on the bottom edge of their box. Down
+    (clinical): they hang from its top edge. colour_of(pin) gives the colour.
+    """
+    edge = "top" if down else "bottom"
+    drawn = []
+    for pin, place in zip(pins, pin_label_places(pins, start, n)):
+        colour = colour_of(pin)
+        height = pin_height(pin)
+        hollow = pin["colour"] == "hollow"
+        centre = f"{(pin['position'] - start + 0.5) / n * 100:.3f}%"
+        side = f"right:calc(100% - {centre} + 12px);text-align:right" if place["left"] else f"left:calc({centre} + 12px)"
+        carrying = round(pin["differ"] * pin["reads"])
+        drawn.append(
+            f'<div style="position:absolute;left:{centre};{edge}:0;width:0;height:{height}px;'
+            f'border-left:2px {"dashed" if hollow else "solid"} {colour};margin-left:-1px;"></div>'
+            f'<div style="position:absolute;left:{centre};{edge}:{height - 2}px;width:12px;height:12px;'
+            f'margin-left:-6px;box-sizing:border-box;border-radius:50%;'
+            f'{"background:#fff;border:2px solid " + colour if hollow else "background:" + colour};"></div>'
+            f'<div title="{carrying:,} of {pin["reads"]:,} {unit}" style="position:absolute;{side};'
+            f'{edge}:{height - 4 + place["lift"]}px;'
+            f'font-size:12px;line-height:16px;font-weight:600;color:{colour};white-space:nowrap;">'
+            f'{pin["label"]} · {format_share(pin["differ"])}</div>'
+        )
+    return "".join(drawn)
 
 
 def describe_assay(assay, pins, roles):
@@ -740,7 +869,7 @@ def describe_assay(assay, pins, roles):
 
 
 def build_assay_block_html(assay, positions, history, roles, reference, month,
-                           three_prime_n, detect_threshold, together=None):
+                           three_prime_n, detect_threshold, together=None, clinical=None):
     """
     Draw one dPCR assay letter by letter.
 
@@ -754,6 +883,9 @@ def build_assay_block_html(assay, positions, history, roles, reference, month,
     what is seen on the same read: a dict with "note" (one line, when nothing can
     be compared) or with "positions", "covering", "rows", "others" and "left_out"
     (see top_combinations and pins_to_compare).
+    clinical: None, or what clinical sequences show for the same month, drawn as
+    pins pointing down under the pieces: a dict with "caption" and either "pins"
+    (merge_by_position entries, already filtered) or "note" (one line).
     Returns (html, height in px for the frame).
     """
     start, end = assay["start"], assay["end"]
@@ -766,25 +898,7 @@ def build_assay_block_html(assay, positions, history, roles, reference, month,
 
     pins_shown = [p for p in positions if p["differ"] >= detect_threshold]
 
-    # pins: a stem, a head, and a label beside the head
-    pins = []
-    for i, pin in enumerate(pins_shown):
-        colour = PIN_COLOURS[pin["colour"]]
-        height = 16 + round(pin["differ"] * 72)
-        hollow = pin["colour"] == "hollow"
-        nearby = i + 1 < len(pins_shown) and pins_shown[i + 1]["position"] - pin["position"] <= 12
-        to_left = nearby or (pin["position"] - start) > n * 0.8
-        label_side = "right:calc(100% - {c} + 12px);text-align:right" if to_left else "left:calc({c} + 12px)"
-        pins.append(
-            f'<div style="position:absolute;left:{centre(pin["position"])};bottom:0;width:0;height:{height}px;'
-            f'border-left:2px {"dashed" if hollow else "solid"} {colour};margin-left:-1px;"></div>'
-            f'<div style="position:absolute;left:{centre(pin["position"])};bottom:{height - 2}px;width:12px;height:12px;'
-            f'margin-left:-6px;box-sizing:border-box;border-radius:50%;'
-            f'{"background:#fff;border:2px solid " + colour if hollow else "background:" + colour};"></div>'
-            f'<div style="position:absolute;{label_side.format(c=centre(pin["position"]))};bottom:{height - 4}px;'
-            f'font-size:12px;line-height:16px;font-weight:600;color:{colour};white-space:nowrap;">'
-            f'{pin["label"]} · {format_share(pin["differ"])}</div>'
-        )
+    pins = draw_pins(pins_shown, start, n, lambda pin: PIN_COLOURS[pin["colour"]])
 
     # ruler: the first and last position, and every tenth
     ticks = []
@@ -882,10 +996,27 @@ def build_assay_block_html(assay, positions, history, roles, reference, month,
         for position in columns
     )
 
-    def caption(text):
+    def caption(text, colour="#666"):
         return (f'<div style="position:relative;height:18px;margin-top:10px;">'
                 f'<div style="position:absolute;left:-{gutter}px;top:0;line-height:18px;font-size:11px;'
-                f'color:#666;white-space:nowrap;">{text}</div></div>')
+                f'color:{colour};white-space:nowrap;">{text}</div></div>')
+
+    clinical_strip, clinical_height = "", 0
+    if clinical is not None:
+        said_clinical = clinical["caption"]
+        if "note" in clinical:
+            said_clinical += " · " + clinical["note"]
+        elif not clinical["pins"]:
+            said_clinical += f" · no position where {format_share(detect_threshold)} of the sequences differ"
+        clinical_strip, clinical_height = caption(said_clinical, CLINICAL_BLUE), 28
+        if clinical.get("pins"):
+            room = max(pin_height(pin) for pin in clinical["pins"]) + 30
+            clinical_strip += (
+                f'<div style="position:relative;height:{room}px;border-top:1px solid #d9dee5;">'
+                + draw_pins(clinical["pins"], start, n, lambda pin: CLINICAL_BLUE, down=True, unit="sequences")
+                + "</div>"
+            )
+            clinical_height += room + 1
 
     if together is None:
         under_letters = (caption("% of reads that differ at that base, by month")
@@ -950,17 +1081,18 @@ def build_assay_block_html(assay, positions, history, roles, reference, month,
   </div>
   <div style="overflow-x:auto;">
     <div style="min-width:{n * 13}px;padding:0 20px 0 {gutter}px;">
-      <div style="position:relative;height:116px;">{"".join(pins)}</div>
+      <div style="position:relative;height:116px;">{pins}</div>
       <div style="position:relative;height:24px;border-top:1px solid #d9dee5;">{"".join(ticks)}</div>
       <div style="{grid}margin-top:2px;">{reference_row}</div>
       <div style="{grid}margin-top:4px;">{"".join(boxes)}</div>
       <div style="{grid}margin-top:6px;">{"".join(labels)}</div>
+      {clinical_strip}
       {under_letters}
     </div>
   </div>
 </div>
 """
-    return html, 296 + 20 * n_rows
+    return html, 296 + 20 * n_rows + clinical_height
 
 
 def build_assay_table_html(positions, facts, month, detect_threshold):
@@ -1202,17 +1334,51 @@ def align_primer_to_reference(primer_seq, reference, min_identity=0.80):
     start, end, strand = places[0]
     return start, end, strand, (length - fewest) / length, len(places)
 
-def build_genspectrum_urls(start, end, reference, location=None):
-    region = reference[start - 1:end]
-    positions = list(range(start, end + 1))
-    base = "https://genspectrum.org/swiss-wastewater/covid?"
-    if location:
-        from urllib.parse import quote_plus
-        base += f"locationName={quote_plus(location)}&"
-    base += "analysisMode=manual&sequenceType=nucleotide&mutations="
-    link_a = base + "%7C".join([f"{pos}{nuc}" for pos, nuc in zip(positions, region)])
-    link_b = base + "%7C".join([str(pos) for pos in positions])
-    return link_a, link_b
+# Outside links: the W-ASAP dashboard, as the Abundance & Co-occurrence page links to it.
+# Both views take the site in `locations` (empty = all sites) and `date` as
+# "2026-10-01--2026-11-30"; without a date the dashboard opens its own last 90 days.
+# The manual view takes the mutations as position and new letter, separated by commas,
+# and refuses more than 200 daily points. The co-occurrence view takes the positions
+# separated by "|"; its own `locationName` stays empty, as the dashboard writes it.
+WASAP_DASHBOARD = "https://dashboard.wasap.genspectrum.org/covid"
+WASAP_MOST_DAYS = 199
+
+
+def dashboard_dates(date_from, date_to, most_days=WASAP_MOST_DAYS):
+    """
+    The dates for the mutations view as two "YYYY-MM-DD" strings: the chosen
+    range, cut at the front to its latest `most_days` days when it is longer.
+    """
+    first = max(date_from, date_to - timedelta(days=most_days - 1))
+    return first.strftime("%Y-%m-%d"), date_to.strftime("%Y-%m-%d")
+
+
+def mutations_on_pieces(mutations, pieces):
+    """The mutations (as "T28297C") that lie on one of the pieces, ordered by position."""
+    found = []
+    for mutation in mutations:
+        parts = re.match(r"^[A-Z-](\d+)[A-Z-]$", mutation)
+        if parts and any(piece["Start"] <= int(parts.group(1)) <= piece["End"] for piece in pieces):
+            found.append((int(parts.group(1)), mutation))
+    return [mutation for _, mutation in sorted(found)]
+
+
+def wasap_mutations_url(mutations, location, date_from_str, date_to_str):
+    """The dashboard's view of a list of mutations over time. mutations: as "T28297C"."""
+    from urllib.parse import quote_plus
+    listed = ",".join(mutation[1:] for mutation in mutations)
+    return (f"{WASAP_DASHBOARD}/manual?locations={quote_plus(location or '')}"
+            f"&date={date_from_str}--{date_to_str}&mutations={quote_plus(listed)}")
+
+
+def wasap_cooccurrence_url(positions, location, date_from_str, date_to_str):
+    """The dashboard's co-occurrence view for a list of positions, the first as the anchor."""
+    from urllib.parse import quote_plus
+    listed = "|".join(str(position) for position in positions)
+    return (f"{WASAP_DASHBOARD}/cooccurrence?locations={quote_plus(location or '')}"
+            f"&date={date_from_str}--{date_to_str}&locationName=&positionSource=manual"
+            f"&positions={quote_plus(listed)}&anchorPosition={positions[0]}")
+
 
 def build_monthly_ranges(date_from, date_to):
     ranges = []
@@ -1310,12 +1476,13 @@ def months_with_reads_until_last(time_series):
 # The share at which the data server is asked for mutations. It is fixed, so that
 # the "Show a pin from" setting never needs a new query: the page filters instead.
 LOOKUP_FLOOR = 0.01
-ROWS_BY_MONTH, ROWS_SAME_READ = "By month", "On the same read"
+ROWS_BY_MONTH, ROWS_SAME_READ = "By month", "Co-occurrence on the same read"
 SETTING_DEFAULTS = {
     "ppc_show_from": 1,
     "ppc_red_above": 50,
     "ppc_min_coverage": 1000,
     "ppc_rows_under": ROWS_BY_MONTH,
+    "ppc_clinical": CLINICAL_OFF,
 }
 # Not settings: the bases underlined at a primer's 3' end, and the share from
 # which the summary of a primer set (which has no assay blocks) says "Watch".
@@ -1443,6 +1610,50 @@ def together_from_counts(compared, left_out, combinations, counts, min_coverage)
         "left_out": [pin["label"] for pin in left_out],
         **top_combinations(dict(zip(combinations, counts[1:])), covering),
     }
+
+
+@st.cache_data(ttl=3600)
+def fetch_clinical_month(region, date_from_str, date_to_str, min_proportion=0.01):
+    """
+    Clinical sequences for one stretch of dates: how many there are, where they
+    come from, and the mutations found in at least min_proportion of them.
+    region "World" means no region filter.
+    Returns {"region", "sequences", "places": [(name, n)], "mutations": [...]},
+    or None when the server could not be asked.
+    """
+    base = {"dateFrom": date_from_str, "dateTo": date_to_str}
+    if region != "World":
+        base["region"] = region
+    place_field = "region" if region == "World" else "country"
+
+    async def _get(session, path, params):
+        async with session.get(
+            f"{CLINICAL_LAPIS}{path}", params=params, headers={"accept": "application/json"}
+        ) as response:
+            if response.status != 200:
+                return None
+            return (await response.json()).get("data", [])
+
+    async def _all():
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as session:
+            return await asyncio.gather(
+                _get(session, "/sample/aggregated", {**base, "fields": place_field}),
+                _get(session, "/sample/nucleotideMutations", {**base, "minProportion": min_proportion}),
+            )
+
+    try:
+        by_place, mutations = asyncio.run(_all())
+    except Exception as e:
+        logger.warning(f"fetch_clinical_month error: {e}")
+        return None
+    if by_place is None or mutations is None:
+        return None
+    places = sorted(
+        ((row.get(place_field) or "unknown", row.get("count", 0)) for row in by_place),
+        key=lambda place: -place[1],
+    )
+    return {"region": region, "sequences": sum(count for _, count in places),
+            "places": places, "mutations": mutations}
 
 
 def seen_together(assay, pins, location, month, last_day, min_coverage):
@@ -2493,18 +2704,13 @@ def app():
                         "Name": clean_name, "Start": None, "End": None,
                         "Strand": None, "Method": not_placed,
                         "PrimerLetters": {},  # ← empty dict, no position found
-                        "Link A": None, "Link B": None,
                     })
                     continue
 
-        link_a, link_b = build_genspectrum_urls(
-            start, end, reference, location=location_filter
-        )
         results.append({
             "Name": clean_name, "Start": start, "End": end,
             "Strand": strand, "Method": method,
             "PrimerLetters": get_primer_letters(seq, start, strand),
-            "Link A": link_a, "Link B": link_b,
         })
 
     not_found = [r for r in results if r["Start"] is None]
@@ -2549,6 +2755,11 @@ def app():
             border: 1px solid #e6e6e6; border-radius: 0.5rem;
             box-shadow: 0 2px 6px rgba(0,0,0,0.08);
         }
+        /* the choice of what is drawn under the letters: set apart on the left */
+        .st-key-ppc_view {
+            border-right: 1px solid #e6e6e6; padding-right: 0.75rem; height: 100%;
+        }
+        .st-key-ppc_view label p { font-size: 0.95rem; }
         </style>""",
         unsafe_allow_html=True,
     )
@@ -2574,7 +2785,30 @@ def app():
             )
         with reset:
             st.button("Reset to defaults", on_click=reset_settings, key="ppc_reset_settings")
-        s0, s1, s2 = st.columns(3)
+        # for a dPCR file, the choice of what is drawn under the letters stands on the
+        # left under its own, larger title; the other settings fill the rest of the panel
+        rows_under = ROWS_BY_MONTH
+        settings_main = settings_panel
+        if upload_kind == "dpcr":
+            view_column, settings_main = st.columns([1.3, 4.5])
+            with view_column, st.container(key="ppc_view"):
+                st.markdown(
+                    "<div style='font-size:1.1rem;font-weight:700;line-height:1.3;"
+                    "margin-bottom:0.25rem;'>Under the letters, show</div>",
+                    unsafe_allow_html=True,
+                )
+                rows_under = st.radio(
+                    "Under the letters, show",
+                    [ROWS_BY_MONTH, ROWS_SAME_READ],
+                    key="ppc_rows_under",
+                    label_visibility="collapsed",
+                    captions=[
+                        "the share of reads that differ at each base, month by month",
+                        f"the {TOGETHER_ROWS} combinations found most often on single reads, in the month shown",
+                    ],
+                )
+        with settings_main:
+            s0, s1, s2, s3 = st.columns(4)
         with s0:
             detect_threshold = st.radio(
                 "Show a pin from (% of reads)", [1, 2, 5, 10],
@@ -2597,6 +2831,15 @@ def app():
                 key="ppc_min_coverage",
                 help="A month with fewer reads cannot be picked as the month shown, "
                      "and a position with fewer reads gets a hollow pin.",
+            )
+        with s3:
+            clinical_choice = st.radio(
+                "Clinical sequences", [CLINICAL_OFF] + CLINICAL_REGIONS,
+                horizontal=True, key="ppc_clinical",
+                help="Adds a second row of pins, pointing down, for a dPCR file: what sequences "
+                     "from patients show at the same bases in the month shown. They come from "
+                     "the open CoV-Spectrum database, not from Swiss wastewater, and Switzerland "
+                     "contributes almost none of them.",
             )
     three_prime_n = THREE_PRIME_ZONE
     watch_threshold = PRIMER_SET_WATCH
@@ -2672,6 +2915,7 @@ def app():
 
     # ── dPCR assays, letter by letter ───────────────────────────────────────────
     assay_blocks_shown = False
+    assay_links = []   # (assay, its listed mutations, its pinned positions), for the links below
     if upload_kind == "dpcr":
         assays = group_assays(found, roles)
         months_to_pick = months_with_enough_reads(time_series, min_coverage)
@@ -2683,30 +2927,17 @@ def app():
             last_day = min(site_last, date_to) if site_last else date_to
             if st.session_state.get("ppc_month_shown") not in months_to_pick:
                 st.session_state.pop("ppc_month_shown", None)
-            with settings_panel:
-                month_column, rows_column = st.columns([2.2, 1])
-                with month_column:
-                    shown_month = st.radio(
-                        "Month shown",
-                        months_to_pick,
-                        index=len(months_to_pick) - 1,
-                        format_func=lambda m: month_option_label(m, site_first, last_day),
-                        horizontal=True,
-                        key="ppc_month_shown",
-                        help=f"Months in the chosen dates with at least {min_coverage:,} reads. "
-                             "The pins, the headings and the tables show this month.",
-                    )
-                with rows_column:
-                    rows_under = st.radio(
-                        "Rows under the letters",
-                        [ROWS_BY_MONTH, ROWS_SAME_READ],
-                        horizontal=True,
-                        key="ppc_rows_under",
-                        help="By month: the share of reads that differ at each base, for every month. "
-                             f"On the same read: the {TOGETHER_ROWS} combinations of pinned positions "
-                             "found most often on single reads, in the month shown. The data server "
-                             "is asked about them only when this is chosen.",
-                    )
+            with settings_main:
+                shown_month = st.radio(
+                    "Month shown",
+                    months_to_pick,
+                    index=len(months_to_pick) - 1,
+                    format_func=lambda m: month_option_label(m, site_first, last_day),
+                    horizontal=True,
+                    key="ppc_month_shown",
+                    help=f"Months in the chosen dates with at least {min_coverage:,} reads. "
+                         "The pins, the headings and the tables show this month.",
+                )
             same_read = rows_under == ROWS_SAME_READ
             st.caption(
                 f"{month_option_label(shown_month, site_first, last_day)} · {selected_location} · "
@@ -2716,10 +2947,16 @@ def app():
             st.markdown(
                 assay_block_legend_html(detect_threshold, mismatch_threshold,
                                         three_prime_n, min_coverage,
-                                        rows="read" if same_read else "month"),
+                                        rows="read" if same_read else "month",
+                                        clinical=clinical_choice != CLINICAL_OFF),
                 unsafe_allow_html=True,
             )
             all_months = months_with_reads_until_last(time_series)
+            clinical_month = None
+            if clinical_choice != CLINICAL_OFF:
+                clinical_month = fetch_clinical_month(
+                    clinical_choice, *month_date_range(shown_month, date_to), LOOKUP_FLOOR
+                )
             table_columns = []
             for assay in assays:
                 facts = assay_mutations(
@@ -2737,9 +2974,15 @@ def app():
                         assay, [pin for pin in positions if pin["differ"] >= detect_threshold],
                         location_filter, shown_month, last_day, min_coverage,
                     )
+                clinical = None
+                if clinical_choice != CLINICAL_OFF:
+                    clinical = clinical_for_assay(
+                        assay, roles, shown_month, clinical_month,
+                        detect_threshold, mismatch_threshold, three_prime_n,
+                    )
                 block_html, block_height = build_assay_block_html(
                     assay, positions, history, roles, reference, shown_month,
-                    three_prime_n, detect_threshold, together,
+                    three_prime_n, detect_threshold, together, clinical,
                 )
                 components.html(block_html, height=block_height, scrolling=True)
                 # the picture stays in view; the table behind it is folded away
@@ -2752,6 +2995,11 @@ def app():
                     {**pin, "assay": assay["name"]}
                     for pin in positions if pin["differ"] >= detect_threshold
                 )
+                assay_links.append((
+                    assay["name"],
+                    mutations_on_pieces(time_series, assay["pieces"]),
+                    [pin["position"] for pin in positions if pin["differ"] >= detect_threshold],
+                ))
 
             # which lineages carry what the pins show
             if table_columns:
@@ -2859,21 +3107,35 @@ def app():
             table_height = 50 + n_rows * 62 + n_groups * 42 + (30 if n_rows >= 5 else 170)
             components.html(summary_html, height=table_height, scrolling=True)
 
-    # ── GenSpectrum links ──────────────────────────────────────────────────────
-    st.subheader("GenSpectrum links")
-    if selected_location == "All sites":
-        st.info("💡 Links below have no location filter. Select a specific site for location-filtered links.")
-
-    for r in found:
-        with st.expander(
-            f"🧬 {r['Name']} — positions {r['Start']}–{r['End']} ({r['Strand']} strand)"
-        ):
-            col1, col2 = st.columns(2)
-            with col1:
-                st.markdown("**Link A — reference sequence prevalence**")
-                st.markdown(f"[Open in GenSpectrum ↗]({r['Link A']})")
-                st.caption("Low % = mutation dominant at these positions")
-            with col2:
-                st.markdown("**Link B — any mutation prevalence**")
-                st.markdown(f"[Open in GenSpectrum ↗]({r['Link B']})")
-                st.caption("High % = mutation present at these positions")
+    # ── Links to the W-ASAP dashboard ──────────────────────────────────────────
+    st.subheader("W-ASAP dashboard links")
+    link_from, link_to = dashboard_dates(date_from, date_to)
+    cut = (f" (the latest {WASAP_MOST_DAYS} days of the chosen dates, the most the dashboard draws day by day)"
+           if link_from != date_from_str else "")
+    st.caption(
+        f"Each link opens the Swiss wastewater dashboard for {selected_location}. "
+        f"Mutations over time: {link_from} to {link_to}{cut}."
+    )
+    if assay_blocks_shown:
+        month_from, month_to = month_date_range(shown_month, last_day)
+        month_name = datetime.strptime(shown_month, "%Y-%m").strftime("%B %Y")
+        for name, listed, pinned in assay_links:
+            if not listed:
+                st.markdown(f"**{name}** · no listed mutation, so nothing to open")
+                continue
+            line = (f"**{name}** · [mutations over time ↗]"
+                    f"({wasap_mutations_url(listed, location_filter, link_from, link_to)})")
+            if len(pinned) > 1:
+                line += (f" · [co-occurrence, {month_name} ↗]"
+                         f"({wasap_cooccurrence_url(pinned, location_filter, month_from, month_to)})")
+            st.markdown(line)
+            st.caption(", ".join(listed))
+    else:
+        per_piece = [(r, mutations_on_pieces(time_series, [r])) for r in found]
+        per_piece = [(r, listed) for r, listed in per_piece if listed]
+        with st.expander(f"Mutations over time, per primer or probe ({len(per_piece)} with a listed mutation)"):
+            for r, listed in per_piece:
+                st.markdown(
+                    f"**{r['Name']}** · {', '.join(listed)} · [open ↗]"
+                    f"({wasap_mutations_url(listed, location_filter, link_from, link_to)})"
+                )

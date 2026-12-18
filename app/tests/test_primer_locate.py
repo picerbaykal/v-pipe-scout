@@ -16,15 +16,22 @@ from subpages.primer_probe_checker import (
     merge_by_position,
     months_with_reads_until_last,
     pin_colour,
+    pin_label_places,
     pins_to_compare,
     read_clauses,
     together_from_counts,
     top_combinations,
+    wasap_cooccurrence_url,
+    wasap_mutations_url,
     sampling_date_range,
     assay_block_legend_html,
     build_lineage_table_html,
     clade_first_lineages,
     clade_year,
+    clinical_caption,
+    clinical_for_assay,
+    clinical_time_series,
+    dashboard_dates,
     combination_queries,
     lineage_rows,
     recent_clade_years,
@@ -35,6 +42,7 @@ from subpages.primer_probe_checker import (
     month_option_label,
     month_date_range,
     months_with_enough_reads,
+    mutations_on_pieces,
     mutations_reaching,
     pooled_shares,
     assign_roles,
@@ -921,6 +929,144 @@ class TestSeenTogether:
         assert "month by month" in assay_block_legend_html(0.01, 0.5, 5, 1000)
         by_read = assay_block_legend_html(0.01, 0.5, 5, 1000, rows="read")
         assert "a line joins what sits on the same read" in by_read and "month by month" not in by_read
+
+
+class TestPinLabels:
+    @staticmethod
+    def _pins(*places):
+        return [{"position": position, "differ": share} for position, share in places]
+
+    def test_a_label_goes_right_by_default_and_left_near_the_right_edge(self):
+        places = pin_label_places(self._pins((28311, 1.0), (28350, 0.04)), 28287, 72)
+        assert [p["left"] for p in places] == [False, True]
+
+    def test_a_label_goes_left_to_make_room_for_a_close_pin(self):
+        places = pin_label_places(self._pins((28311, 0.3), (28315, 0.9)), 28287, 72)
+        assert [p["left"] for p in places] == [True, False]
+
+    def test_no_label_is_cut_off_at_the_left_edge(self):
+        """The case of 18 Dec: pins at the 1st and the 5th base, both labels collided at the edge."""
+        places = pin_label_places(self._pins((28287, 0.011), (28291, 0.079), (28297, 0.83)), 28287, 72)
+        assert [p["left"] for p in places] == [False, False, False]
+        # the first label is moved past the head of the pin 4 bases on (17 px against 22 px)
+        assert [p["lift"] for p in places] == [18 + 5, 0, 0]
+
+
+class TestClinicalPins:
+    """European sequences for October 2026, as the open CoV-Spectrum server gave them on 18 Dec."""
+    ENTRIES = [
+        {"mutation": "G28287A", "count": 8, "coverage": 734, "position": 28287},
+        {"mutation": "C28291A", "count": 58, "coverage": 734, "position": 28291},
+        {"mutation": "T28297C", "count": 605, "coverage": 733, "position": 28297},
+        {"mutation": "C28311T", "count": 734, "coverage": 734, "position": 28311},
+        {"mutation": "G28350A", "count": 30, "coverage": 734, "position": 28350},
+        {"mutation": "T29164C", "count": 22, "coverage": 759, "position": 29164},
+        {"mutation": "A29221G", "count": 8, "coverage": 769, "position": 29221},
+        {"mutation": "A100G", "count": 5, "coverage": 0, "position": 100},
+    ]
+    MONTH = {"region": "Europe", "sequences": 769, "mutations": ENTRIES,
+             "places": [("United Kingdom", 590), ("Germany", 160), ("Netherlands", 19)]}
+
+    def _for(self, name, clinical, detect=0.01):
+        pieces = _cdc_pieces()
+        roles = assign_roles(pieces)
+        assay = next(a for a in group_assays(pieces, roles) if a["name"] == name)
+        return assay, roles, clinical_for_assay(assay, roles, "2026-10", clinical, detect, 0.5, 5)
+
+    def test_the_server_list_in_the_page_shape(self):
+        series = clinical_time_series(self.ENTRIES, "2026-10")
+        assert series["T28297C"] == {"2026-10": {"proportion": 605 / 733, "coverage": 733, "count": 605}}
+        assert "A100G" not in series          # no sequence has a call there
+
+    def test_the_caption_names_the_source_and_where_the_sequences_come_from(self):
+        assert clinical_caption("Europe", "2026-10", 769, self.MONTH["places"]) == (
+            "Clinical sequences · Europe · October 2026 · 769 sequences "
+            "(United Kingdom 77%, Germany 21%) · share of sequences that differ")
+        assert clinical_caption("World", "2026-10", 0, []) == (
+            "Clinical sequences · World · October 2026 · 0 sequences · share of sequences that differ")
+
+    def test_the_pins_of_each_assay(self):
+        _, _, n1 = self._for("N1", self.MONTH)
+        assert [(p["label"], format_share(p["differ"])) for p in n1["pins"]] == [
+            ("G28287A", "1.1%"), ("C28291A", "7.9%"), ("T28297C", "83%"),
+            ("C28311T", "100%"), ("G28350A", "4.1%")]
+        _, _, n2 = self._for("N2", self.MONTH)
+        assert [p["label"] for p in n2["pins"]] == ["T29164C", "A29221G"]
+
+    def test_show_a_pin_from_applies_to_clinical_pins_too(self):
+        _, _, n1 = self._for("N1", self.MONTH, detect=0.05)
+        assert [p["label"] for p in n1["pins"]] == ["C28291A", "T28297C", "C28311T"]
+
+    def test_too_few_sequences_or_no_answer_give_a_note(self):
+        _, _, thin = self._for("N1", dict(self.MONTH, sequences=12))
+        assert thin["note"] == "fewer than 30 sequences, so no pins are drawn" and "pins" not in thin
+        _, _, failed = self._for("N1", None)
+        assert failed == {"caption": "Clinical sequences",
+                          "note": "the clinical server could not be asked"}
+
+    def _block(self, reference, clinical):
+        series = _series(C28311T=1.0, T28297C=0.75)
+        assay, _, positions, roles = _n1(series)
+        history = assay_history(assay, roles, series, ["2026-11"], 0.5, 5, 1000)
+        return build_assay_block_html(assay, positions, history, roles, reference,
+                                      "2026-11", 5, 0.01, None, clinical)
+
+    def test_the_clinical_pins_are_drawn_under_the_pieces(self, reference):
+        _, _, clinical = self._for("N1", self.MONTH)
+        html, height = self._block(reference, clinical)
+        without, plain_height = self._block(reference, None)
+        for text in ("Clinical sequences · Europe · October 2026 · 769 sequences",
+                     "G28350A · 4.1%", 'title="605 of 733 sequences"', "#1d4ed8"):
+            assert text in html, text
+            assert text not in without, text
+        assert 'title="30,000 of 40,000 reads"' in html      # the wastewater pin keeps its own count
+        assert height == plain_height + 28 + (16 + 72 + 30) + 1
+
+    def test_a_note_is_drawn_without_pins(self, reference):
+        html, height = self._block(reference, {"caption": "Clinical sequences", "note": "the clinical server could not be asked"})
+        assert "Clinical sequences · the clinical server could not be asked" in html
+        assert height == self._block(reference, None)[1] + 28
+
+    def test_the_legend_names_both_kinds_of_pins(self):
+        legend = assay_block_legend_html(0.01, 0.5, 5, 1000, clinical=True)
+        assert "Pins pointing up: wastewater" in legend and "Pins pointing down: clinical sequences" in legend
+        assert "clinical" not in assay_block_legend_html(0.01, 0.5, 5, 1000)
+
+
+class TestDashboardLinks:
+    def test_the_mutations_of_one_assay_in_genome_order(self):
+        pieces = _cdc_pieces()
+        roles = assign_roles(pieces)
+        n1 = group_assays(pieces, roles)[0]
+        listed = ["T29164C", "C28311T", "T28297C", "C28291A", "A100G", "not a mutation"]
+        assert mutations_on_pieces(listed, n1["pieces"]) == ["C28291A", "T28297C", "C28311T"]
+
+    def test_the_mutation_list_view(self):
+        """The form of the address pasted from the dashboard on 18 Dec."""
+        assert wasap_mutations_url(["T28297C", "C28311T"], None, "2026-10-01", "2026-11-30") == (
+            "https://dashboard.wasap.genspectrum.org/covid/manual?locations="
+            "&date=2026-10-01--2026-11-30&mutations=28297C%2C28311T")
+        assert "locations=Z%C3%BCrich+%28ZH%29&" in wasap_mutations_url(
+            ["C28311T"], "Zürich (ZH)", "2026-10-01", "2026-11-30")
+
+    def test_the_cooccurrence_view(self):
+        """The form the Abundance & Co-occurrence page uses."""
+        # the two addresses pasted from the dashboard on 18 Dec: one site, and all sites
+        assert wasap_cooccurrence_url([28291, 28297, 28311], "Lugano (TI)", "2026-11-01", "2026-11-28") == (
+            "https://dashboard.wasap.genspectrum.org/covid/cooccurrence?locations=Lugano+%28TI%29"
+            "&date=2026-11-01--2026-11-28&locationName=&positionSource=manual"
+            "&positions=28291%7C28297%7C28311&anchorPosition=28291")
+        assert wasap_cooccurrence_url([28291, 28297, 28311], None, "2026-11-01", "2026-11-28") == (
+            "https://dashboard.wasap.genspectrum.org/covid/cooccurrence?locations="
+            "&date=2026-11-01--2026-11-28&locationName=&positionSource=manual"
+            "&positions=28291%7C28297%7C28311&anchorPosition=28291")
+
+    def test_the_mutations_view_gets_at_most_199_days(self):
+        """The dashboard refused 211 daily points on 18 Dec: 'reduce the number to below 200'."""
+        from datetime import date
+        assert dashboard_dates(date(2026, 5, 2), date(2026, 11, 28)) == ("2026-05-14", "2026-11-28")
+        assert (date(2026, 11, 28) - date(2026, 5, 14)).days + 1 == 199
+        assert dashboard_dates(date(2026, 10, 1), date(2026, 11, 28)) == ("2026-10-01", "2026-11-28")
 
 
 class TestDateRange:
