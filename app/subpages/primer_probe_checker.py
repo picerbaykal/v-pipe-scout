@@ -207,24 +207,20 @@ def month_option_label(month, first_day=None, last_day=None):
         return f"{label}, to {last_day.day} {last_day:%b}"
     return label
 
-def pin_colour(differ, reads, role, in_3prime_zone, flag_threshold, watch_threshold, min_coverage):
+def pin_colour(differ, reads, flag_threshold, min_coverage):
     """
-    The colour of a pin, from the share of reads the piece does not match:
+    The colour of a pin, from the share of reads the piece does not match and
+    from nothing else: where on the piece the base lies is shown, not judged.
       "hollow" fewer reads than min_coverage
-      "red"    above the flag threshold, on a probe or in a primer's 3' zone
-      "blue"   above the flag threshold elsewhere, or at least the watch threshold
-      "grey"   under the watch threshold
+      "red"    more than flag_threshold of the reads differ
+      "grey"   flag_threshold or less
     """
     if reads < min_coverage:
         return "hollow"
-    if differ > flag_threshold and (role == "probe" or in_3prime_zone):
-        return "red"
-    if differ > flag_threshold or differ >= watch_threshold:
-        return "blue"
-    return "grey"
+    return "red" if differ > flag_threshold else "grey"
 
 
-def assay_mutations(assay, roles, time_series, month, flag_threshold, watch_threshold,
+def assay_mutations(assay, roles, time_series, month, flag_threshold,
                     three_prime_n, min_coverage):
     """
     The facts about every listed mutation that lies on a piece of this assay,
@@ -276,13 +272,12 @@ def assay_mutations(assay, roles, time_series, month, flag_threshold, watch_thre
                 "role": role, "base": base, "length": length,
                 "in_3prime_zone": in_zone, "share": share, "reads": reads,
                 "matched": matched, "reference_matched": reference_matched, "differ": differ,
-                "colour": pin_colour(differ, reads, role, in_zone, flag_threshold,
-                                     watch_threshold, min_coverage),
+                "colour": pin_colour(differ, reads, flag_threshold, min_coverage),
             })
     return sorted(facts, key=lambda f: f["position"])
 
 
-def merge_by_position(facts, flag_threshold, watch_threshold, min_coverage):
+def merge_by_position(facts, flag_threshold, min_coverage):
     """
     One entry per position, from the per-mutation facts of assay_mutations.
 
@@ -315,13 +310,12 @@ def merge_by_position(facts, flag_threshold, watch_threshold, min_coverage):
             "piece": first["piece"], "role": first["role"], "base": first["base"],
             "length": first["length"], "in_3prime_zone": first["in_3prime_zone"],
             "share": listed, "differ": differ, "reads": reads,
-            "colour": pin_colour(differ, reads, first["role"], first["in_3prime_zone"],
-                                 flag_threshold, watch_threshold, min_coverage),
+            "colour": pin_colour(differ, reads, flag_threshold, min_coverage),
         })
     return merged
 
 
-def assay_history(assay, roles, time_series, months, flag_threshold, watch_threshold,
+def assay_history(assay, roles, time_series, months, flag_threshold,
                   three_prime_n, min_coverage):
     """
     The assay's positions month by month, newest first:
@@ -330,8 +324,8 @@ def assay_history(assay, roles, time_series, months, flag_threshold, watch_thres
     history = []
     for month in sorted(months, reverse=True):
         facts = assay_mutations(assay, roles, time_series, month, flag_threshold,
-                                watch_threshold, three_prime_n, min_coverage)
-        merged = merge_by_position(facts, flag_threshold, watch_threshold, min_coverage)
+                                three_prime_n, min_coverage)
+        merged = merge_by_position(facts, flag_threshold, min_coverage)
         history.append((month, {entry["position"]: entry for entry in merged}))
     return history
 
@@ -345,94 +339,317 @@ def format_share(share):
     return "<0.1%" if share > 0 else "0%"
 
 
-def variants_carrying(mutation, lineage_substitutions, tracked):
+def clade_year(clade):
+    """The year in a clade name: "25C" -> 25. None for "recombinant", "" or None."""
+    if clade and len(clade) >= 3 and clade[:2].isdigit() and clade[2:].isalpha():
+        return int(clade[:2])
+    return None
+
+
+def recent_clade_years(lineages, how_many=2):
+    """The latest clade years found in the lineage file, oldest first: [25, 26]."""
+    years = {clade_year(info.get("nextstrainClade")) for info in lineages.values()}
+    return sorted(year for year in years if year is not None)[-how_many:]
+
+
+def lineage_ancestors(name, lineages):
+    """The parent, the parent's parent, and so on, as far as the lineage file knows them."""
+    chain, seen = [], {name}
+    parent = lineages.get(name, {}).get("parent")
+    while parent and parent in lineages and parent not in seen:
+        chain.append(parent)
+        seen.add(parent)
+        parent = lineages[parent].get("parent")
+    return chain
+
+
+def clade_first_lineages(lineages, years):
     """
-    Which officially tracked variants carry a mutation, and how many lineages in all.
-    lineage_substitutions: {lineage: set of nucleotide substitutions}.
-    Returns (tracked variants carrying it, lineages carrying it, lineages in all).
+    For each clade named in one of `years`, its first lineages: those whose parent
+    is in another clade or not in the file. Normally one per clade.
+    Returns {clade: [lineage, ...]}.
     """
-    carrying = [name for name in tracked if mutation in lineage_substitutions.get(name, ())]
-    count = sum(1 for substitutions in lineage_substitutions.values() if mutation in substitutions)
-    return carrying, count, len(lineage_substitutions)
+    firsts = {}
+    for name, info in lineages.items():
+        clade = info.get("nextstrainClade")
+        if clade_year(clade) not in years:
+            continue
+        parent = info.get("parent")
+        if not parent or parent not in lineages or lineages[parent].get("nextstrainClade") != clade:
+            firsts.setdefault(clade, []).append(name)
+    return {clade: sorted(names) for clade, names in firsts.items()}
+
+
+def lineage_rows(lineages, tracked, years):
+    """
+    The rows of the lineage table: every tracked variant, and the first lineage of
+    every clade named in `years`. A row that descends from another row sits under it.
+
+    Each row is a dict: name, clade, tracked, recent (its clade is from `years`),
+    depth (0 = no row above it), in_file, and members: the lineages the row
+    stands for. For a recent row these are the lineages of its clade whose
+    nearest row is this one; for an older row, the named lineage alone.
+    Order: newest clade on top, each row followed by the rows under it.
+    A tracked name missing from the lineage file comes last, with in_file False.
+    """
+    names = [name for name in tracked if name in lineages]
+    for firsts in clade_first_lineages(lineages, years).values():
+        names.extend(name for name in firsts if name not in names)
+    row_names = set(names)
+
+    def nearest_row(chain):
+        return next((name for name in chain if name in row_names), None)
+
+    above = {name: nearest_row(lineage_ancestors(name, lineages)) for name in names}
+    members = {name: [name] for name in names}
+    for lineage, info in lineages.items():
+        clade = info.get("nextstrainClade")
+        if lineage in row_names or clade_year(clade) not in years:
+            continue
+        row = nearest_row(lineage_ancestors(lineage, lineages))
+        if row and lineages[row].get("nextstrainClade") == clade:
+            members[row].append(lineage)
+
+    def clade_rank(name):
+        clade = lineages[name].get("nextstrainClade")
+        year = clade_year(clade)
+        return (year, clade[2:]) if year is not None else (-1, "")
+
+    below = {}
+    for name, parent in above.items():
+        below.setdefault(parent, []).append(name)
+
+    def newest_in_branch(name):
+        return max([clade_rank(name)] + [newest_in_branch(child) for child in below.get(name, [])])
+
+    rows = []
+
+    def add(parent, depth):
+        children = sorted(below.get(parent, []))
+        for name in sorted(children, key=newest_in_branch, reverse=True):
+            clade = lineages[name].get("nextstrainClade")
+            rows.append({
+                "name": name, "clade": clade, "tracked": name in tracked,
+                "recent": clade_year(clade) in years, "depth": depth,
+                "in_file": True, "members": members[name],
+            })
+            add(name, depth + 1)
+
+    add(None, 0)
+    for name in tracked:
+        if name not in lineages:
+            rows.append({"name": name, "clade": None, "tracked": True, "recent": False,
+                         "depth": 0, "in_file": False, "members": []})
+    return rows
+
+
+def row_carries(members, mutations, lineages):
+    """
+    Do the lineages of a row carry one of `mutations` (the letters seen at one
+    position)? "all", "some" or "none".
+    """
+    wanted = set(mutations)
+    carrying = sum(
+        1 for name in members if wanted & set(lineages.get(name, {}).get("nucSubstitutions") or ())
+    )
+    if carrying == 0:
+        return "none"
+    return "all" if carrying == len(members) else "some"
 
 
 @st.cache_data(ttl=3600)
-def load_variant_texts(mutations_tuple):
+def load_lineage_marks(column_mutations):
     """
-    For each mutation, one line for the block's table, from the two local files:
-    the lineage definitions (pango_summary.json) and the officially tracked list.
-    Returns {} when a file cannot be read, and the column is then left out.
+    The lineage table's rows with a mark per column, from the two local files: the
+    lineage definitions (pango_summary.json) and the officially tracked list.
+    column_mutations: one tuple of mutations per column.
+    Returns (rows, years); each row is a lineage_rows dict without "members" and
+    with "marks": "all" / "some" / "none" per column. (None, None) when a file
+    cannot be read, and the table is then left out.
     """
     import json
     import yaml
     try:
         from api.pango_loader import get_pango_summary_path
         with open(get_pango_summary_path()) as handle:
-            summary = json.load(handle)
-        lineage_substitutions = {
-            lineage: set(info.get("nucSubstitutions", [])) for lineage, info in summary.items()
-        }
+            lineages = json.load(handle)
         config = os.path.join(os.path.dirname(__file__), "..", "config", "officially_tracked.yaml")
         with open(config) as handle:
             tracked = list((yaml.safe_load(handle) or {}).get("officially_tracked") or [])
     except Exception as error:
-        logger.warning(f"variants column left out: {error}")
-        return {}
-    texts = {}
-    for mutation in mutations_tuple:
-        carrying, count, total = variants_carrying(mutation, lineage_substitutions, tracked)
-        if tracked and len(carrying) == len(tracked):
-            names = f"all {len(tracked)}"
+        logger.warning(f"lineage table left out: {error}")
+        return None, None
+    years = recent_clade_years(lineages)
+    rows = []
+    for row in lineage_rows(lineages, tracked, years):
+        members = row.pop("members")
+        row["marks"] = [row_carries(members, mutations, lineages) for mutations in column_mutations]
+        rows.append(row)
+    return rows, years
+
+
+LINEAGE_MARKS = {
+    "all": '<span title="carries it" style="display:inline-block;width:12px;height:12px;border-radius:50%;background:#1c2024;"></span>',
+    "some": '<span title="some lineages of its clade carry it" style="display:inline-block;width:12px;height:12px;'
+            'box-sizing:border-box;border-radius:50%;border:1.5px solid #1c2024;'
+            'background:linear-gradient(90deg,#1c2024 50%,#fff 50%);"></span>',
+    "none": '<span title="does not carry it" style="display:inline-block;width:4px;height:4px;border-radius:50%;background:#b6bdc7;"></span>',
+}
+
+
+def clade_tag_html(clade, recent):
+    """A clade name as a tag: filled for a recent clade, plain grey for an older one."""
+    if not clade:
+        return ""
+    if recent:
+        return (f'<span style="display:inline-block;padding:1px 8px;border-radius:10px;background:#e6f4f1;'
+                f'color:#0f5f57;font-size:12px;font-weight:700;">{clade}</span>')
+    return f'<span style="display:inline-block;padding:1px 8px;font-size:12px;color:#666;">{clade}</span>'
+
+
+def build_lineage_table_html(rows, columns, years, month):
+    """
+    Draw the lineage table: one row per lineage, one column per pin.
+
+    rows: load_lineage_marks rows. columns: one dict per pin, in the order of the
+    marks, with assay, label ("T28297C"), piece, role, differ, colour.
+    years: the clade years that count as recent. month: the month the pins show.
+    Returns (html, height in px for the frame).
+    """
+    month_label = datetime.strptime(month, "%Y-%m").strftime("%B %Y")
+    starts_assay = [i == 0 or columns[i]["assay"] != columns[i - 1]["assay"] for i in range(len(columns))]
+
+    def edge(i):
+        return "border-left:1px solid #e5e5e5;" if starts_assay[i] else ""
+
+    groups = []
+    for i, column in enumerate(columns):
+        if starts_assay[i]:
+            groups.append([column["assay"], 0])
+        groups[-1][1] += 1
+    group_cells = "".join(
+        f'<th colspan="{span}" style="text-align:center;border-left:1px solid #e5e5e5;border-bottom:0;'
+        f'font-size:13px;font-weight:700;color:#1c2024;">{name}</th>' for name, span in groups
+    )
+    column_cells = "".join(
+        f'<th style="text-align:center;vertical-align:bottom;{edge(i)}">'
+        f'<div style="font-size:13px;font-weight:700;color:{PIN_COLOURS[column["colour"]]};">{column["label"]}</div>'
+        f'<div>{column["piece"]} · {ROLE_WORDS[column["role"]]}</div>'
+        f'<div style="color:#1c2024;">{format_share(column["differ"])} of reads</div></th>'
+        for i, column in enumerate(columns)
+    )
+    body = []
+    for row in rows:
+        link = (f'<span style="display:inline-block;width:{22 * row["depth"]}px;text-align:right;color:#888;'
+                f'padding-right:6px;box-sizing:border-box;">└</span>') if row["depth"] else ""
+        name = f'<span style="font-weight:{700 if row["tracked"] else 400};">{row["name"]}</span>'
+        if row["in_file"]:
+            cells = "".join(
+                f'<td style="text-align:center;{edge(i)}">{LINEAGE_MARKS[mark]}</td>'
+                for i, mark in enumerate(row["marks"])
+            )
         else:
-            names = ", ".join(carrying) or "none"
-        texts[mutation] = f"{names} · {count:,} of {total:,} lineages"
-    return texts
+            cells = (f'<td colspan="{len(columns)}" style="border-left:1px solid #e5e5e5;color:#666;">'
+                     f'not in the lineage file</td>')
+        body.append(
+            f'<tr><td style="white-space:nowrap;">{link}{name}</td>'
+            f'<td>{clade_tag_html(row["clade"], row["recent"])}</td>{cells}</tr>'
+        )
+
+    def said(mark, text):
+        return f'<span style="display:inline-flex;align-items:center;gap:6px;">{mark}{text}</span>'
+
+    year_words = " or ".join(f"20{year:02d}" for year in years)
+    legend = [said(LINEAGE_MARKS["all"], "the lineage carries the mutation")]
+    if any("some" in row.get("marks", ()) for row in rows):
+        legend.append(said(LINEAGE_MARKS["some"], "some lineages of its clade carry it"))
+    legend.append(said(LINEAGE_MARKS["none"], "it does not"))
+    legend.append(said("<b>bold</b>", "officially tracked"))
+    recent_example = next((row["clade"] for row in rows if row["recent"]), None)
+    if recent_example:
+        legend.append(said(clade_tag_html(recent_example, True), f"clade named in {year_words}"))
+    if any(row["depth"] for row in rows):
+        legend.append(said('<span style="color:#888;">└</span>', "descends from the row above it"))
+    n_tracked = sum(1 for row in rows if row["tracked"])
+    width = f"{62 / max(len(columns), 1):.2f}%"
+    html = f"""
+<style>
+.lt{{font-family:sans-serif;color:#1c2024;}}
+.lt table{{border-collapse:collapse;width:100%;table-layout:fixed;font-size:13px;margin-top:12px;}}
+.lt th{{padding:6px 12px;color:#666;font-weight:400;font-size:12px;text-align:left;border-bottom:1px solid #1c2024;}}
+.lt td{{padding:0 12px;height:33px;border-bottom:1px solid #e5e5e5;}}
+</style>
+<div class="lt">
+  <div style="display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;">
+    <span style="font-size:13px;color:#666;">{n_tracked} officially tracked variants · the first lineage of each clade named in {year_words} · newest clade on top · one column per pin of {month_label}</span>
+  </div>
+  <div style="display:flex;gap:20px;flex-wrap:wrap;align-items:center;font-size:12px;margin-top:10px;">{"".join(legend)}</div>
+  <table>
+    <colgroup><col style="width:26%"><col style="width:12%">{f'<col style="width:{width}">' * len(columns)}</colgroup>
+    <thead>
+      <tr><th style="border-bottom:0;"></th><th style="border-bottom:0;"></th>{group_cells}</tr>
+      <tr><th style="vertical-align:bottom;">Lineage</th><th style="vertical-align:bottom;">Clade</th>{column_cells}</tr>
+    </thead>
+    <tbody>{"".join(body)}</tbody>
+  </table>
+</div>
+"""
+    return html, 230 + 34 * len(rows)
 
 
-PIN_COLOURS = {"red": "#b42318", "blue": "#1d4ed8", "grey": "#6b7480", "hollow": "#6b7480"}
+PIN_COLOURS = {"red": "#b42318", "grey": "#6b7480", "hollow": "#6b7480"}
 ROLE_WORDS = {"forward": "forward primer", "probe": "probe", "reverse": "reverse primer"}
 
-ASSAY_BLOCK_LEGEND_HTML = (
-    '<div style="display:flex;gap:20px;flex-wrap:wrap;font-family:sans-serif;font-size:13px;color:#333;">'
-    '<span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#b42318;margin-right:6px;"></span>'
-    "above the flag setting on a probe, or in a primer's 3′ zone</span>"
-    '<span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#1d4ed8;margin-right:6px;"></span>'
-    "above the flag setting elsewhere on a primer, or from the watch setting up</span>"
-    '<span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#6b7480;margin-right:6px;"></span>'
-    "under the watch setting</span>"
-    '<span><span style="display:inline-block;width:10px;height:10px;box-sizing:border-box;border-radius:50%;border:2px solid #6b7480;margin-right:6px;"></span>'
-    "fewer reads than the minimum</span>"
-    '<span style="color:#666;">pin = the month shown · underline = 3′ zone · top row = reference · '
-    "rows below = % of reads differing at that base, month by month, a dot = under the detect setting</span>"
-    "</div>"
-)
-
-
-def describe_assay(assay, pins, roles, flag_threshold):
+def assay_block_legend_html(detect_threshold, flag_threshold, three_prime_n, min_coverage):
     """
-    The assay's heading: the colour of its mark and one plain statement per piece.
+    The legend above the assay blocks, with the numbers of the settings in use
+    written out, so the colour rule can be read (and criticised) on the page.
+    """
+    detect, flag = f"{detect_threshold:.0%}", f"{flag_threshold:.0%}"
+    zone = "the last base" if three_prime_n == 1 else f"the last {three_prime_n} bases"
+
+    def item(mark_style, text):
+        return (f'<span><span style="display:inline-block;width:10px;height:10px;box-sizing:border-box;'
+                f'border-radius:50%;{mark_style}margin-right:6px;"></span>{text}</span>')
+
+    items = [item("background:#b42318;", f"more than {flag} of reads differ at that base")]
+    if detect_threshold <= flag_threshold:
+        items.append(item("background:#6b7480;", f"{detect} to {flag}"))
+    items.append(item("border:2px solid #6b7480;", f"fewer than {min_coverage:,} reads"))
+    return (
+        '<div style="display:flex;gap:20px;flex-wrap:wrap;font-family:sans-serif;font-size:13px;color:#333;">'
+        + "".join(items)
+        + f'<span style="color:#666;">pin = the month shown · underline = {zone} at a primer\'s 3′ end · '
+          f"top row = reference · rows below = % of reads differing at that base, month by month, "
+          f"a dot = under {detect}</span></div>"
+    )
+
+
+def describe_assay(assay, pins, roles):
+    """
+    The assay's heading: the colour of its mark and one plain statement per piece,
+    always with the share, so "differs" is never said without saying in how many reads.
     pins: the positions that got a pin (entries of merge_by_position). A position
     with fewer reads than the minimum is not counted. Returns (colour or None, text).
     """
     counted = [p for p in pins if p["colour"] != "hollow"]
-    colour = next((c for c in ("red", "blue", "grey") if any(p["colour"] == c for p in counted)), None)
+    colour = next((c for c in ("red", "grey") if any(p["colour"] == c for p in counted)), None)
     parts = []
     for piece in assay["pieces"]:
         mine = [p for p in counted if p["piece"] == piece["Name"]]
         word = ROLE_WORDS[roles[piece["Name"]]]
         if not mine:
             parts.append(f"{word}: none")
-        elif len(mine) == 1 and mine[0]["differ"] <= flag_threshold:
-            parts.append(f"{word}: 1 base differs in {format_share(mine[0]['differ'])} of reads")
         elif len(mine) == 1:
-            parts.append(f"{word}: 1 base differs")
+            parts.append(f"{word}: 1 base differs in {format_share(mine[0]['differ'])} of reads")
         else:
-            parts.append(f"{word}: {len(mine)} bases differ")
+            most = format_share(max(p["differ"] for p in mine))
+            parts.append(f"{word}: {len(mine)} bases differ, in up to {most} of reads")
     return colour, " · ".join(parts)
 
 
-def build_assay_block_html(assay, positions, facts, history, roles, reference, month,
-                           three_prime_n, flag_threshold, detect_threshold, variants=None):
+def build_assay_block_html(assay, positions, history, roles, reference, month,
+                           three_prime_n, detect_threshold):
     """
     Draw one dPCR assay letter by letter.
 
@@ -440,22 +657,18 @@ def build_assay_block_html(assay, positions, facts, history, roles, reference, m
     detect_threshold of the reads differ from the piece in `month`; the
     reference; the pieces as boxes on the genome's strand; one row per month of
     `history` with the share at each position that reached detect_threshold in
-    any month; a table of the mutations behind the pins; and the mutations that
-    got no pin, named in one line.
-    positions: merge_by_position for `month`. facts: assay_mutations for `month`.
-    variants: {mutation: text} for a last table column, or None.
+    any month. The table of the mutations is drawn by build_assay_table_html.
+    positions: merge_by_position for `month`.
     Returns (html, height in px for the frame).
     """
     start, end = assay["start"], assay["end"]
     n = end - start + 1
-    month_label = datetime.strptime(month, "%Y-%m").strftime("%B %Y")
     gutter = 72
 
     def centre(position):
         return f"{(position - start + 0.5) / n * 100:.3f}%"
 
     pins_shown = [p for p in positions if p["differ"] >= detect_threshold]
-    pinned = {p["position"] for p in pins_shown}
 
     # pins: a stem, a head, and a label beside the head
     pins = []
@@ -573,44 +786,7 @@ def build_assay_block_html(assay, positions, facts, history, roles, reference, m
         for position in columns
     )
 
-    # table: the mutations behind the pins
-    rows = []
-    for fact in sorted((f for f in facts if f["position"] in pinned), key=lambda f: -f["share"]):
-        colour = PIN_COLOURS[next(p["colour"] for p in pins_shown if p["position"] == fact["position"])]
-        on = f'{fact["piece"]} · {ROLE_WORDS[fact["role"]]}'
-        if fact["matched"]:
-            on += " · carries this letter"
-        base = f'{fact["base"]} of {fact["length"]}' + (" · 3′ zone" if fact["in_3prime_zone"] else "")
-        last = f'<td>{variants.get(fact["mutation"], "")}</td>' if variants else ""
-        rows.append(
-            f'<tr><td style="font-weight:600;color:{colour};">{fact["mutation"]}</td><td>{on}</td><td>{base}</td>'
-            f'<td style="text-align:right;font-weight:600;">{format_share(fact["share"])}</td>'
-            f'<td style="text-align:right;">{fact["reads"]:,}</td>{last}</tr>'
-        )
-    if rows:
-        last_head = "<th>Tracked variants that carry it · lineages in all</th>" if variants else ""
-        table = (
-            '<table class="ab-table"><thead><tr><th>Mutation</th><th>On</th><th>Base</th>'
-            f'<th style="text-align:right;">Share, {month_label}</th><th style="text-align:right;">Reads</th>'
-            f'{last_head}</tr></thead><tbody>{"".join(rows)}</tbody></table>'
-        )
-    else:
-        table = (f'<p style="margin:14px 0 0;font-size:13px;color:#666;">No position where '
-                 f'{format_share(detect_threshold)} of the reads differ from a piece in {month_label}.</p>')
-
-    # the listed mutations that got no pin, named in one line each kind
-    quiet = [f for f in facts if f["position"] not in pinned]
-    carried = [f'{f["mutation"]} ({format_share(f["share"])})' for f in quiet
-               if f["matched"] and f["share"] >= detect_threshold]
-    under = [f["mutation"] for f in quiet if not (f["matched"] and f["share"] >= detect_threshold)]
-    notes = []
-    if carried:
-        notes.append("Carried by the piece itself, no pin: " + ", ".join(carried))
-    if under:
-        notes.append(f"Under {format_share(detect_threshold)} in {month_label}, no pin: " + ", ".join(under))
-    notes_html = "".join(f'<p style="margin:8px 0 0;font-size:12px;color:#666;">{note}</p>' for note in notes)
-
-    colour, said = describe_assay(assay, pins_shown, roles, flag_threshold)
+    colour, said = describe_assay(assay, pins_shown, roles)
     if colour:
         mark = f'<span style="display:inline-block;width:14px;height:14px;border-radius:4px;background:{PIN_COLOURS[colour]};"></span>'
     else:
@@ -619,9 +795,6 @@ def build_assay_block_html(assay, positions, facts, history, roles, reference, m
     html = f"""
 <style>
 .ab{{font-family:sans-serif;color:#1c2024;}}
-.ab-table{{border-collapse:collapse;width:100%;font-size:13px;margin-top:14px;}}
-.ab-table th{{text-align:left;padding:7px 12px;color:#666;font-weight:500;font-size:12px;border-bottom:1px solid #1c2024;}}
-.ab-table td{{padding:7px 12px;border-bottom:1px solid #e5e5e5;}}
 </style>
 <div class="ab">
   <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px;">
@@ -639,12 +812,70 @@ def build_assay_block_html(assay, positions, facts, history, roles, reference, m
       <div style="position:relative;margin-top:8px;">{guides}{"".join(month_rows)}</div>
     </div>
   </div>
+</div>
+"""
+    return html, 272 + 20 * len(month_rows)
+
+
+def build_assay_table_html(positions, facts, month, detect_threshold):
+    """
+    The table that goes with one assay's picture: one row per mutation behind a
+    pin, and under it the listed mutations that got no pin, named in one line.
+    positions: merge_by_position for `month`. facts: assay_mutations for `month`.
+    Returns (html, height in px for the frame).
+    """
+    month_label = datetime.strptime(month, "%Y-%m").strftime("%B %Y")
+    pins_shown = [p for p in positions if p["differ"] >= detect_threshold]
+    pinned = {p["position"] for p in pins_shown}
+
+    # table: the mutations behind the pins
+    rows = []
+    for fact in sorted((f for f in facts if f["position"] in pinned), key=lambda f: -f["share"]):
+        colour = PIN_COLOURS[next(p["colour"] for p in pins_shown if p["position"] == fact["position"])]
+        on = f'{fact["piece"]} · {ROLE_WORDS[fact["role"]]}'
+        if fact["matched"]:
+            on += " · carries this letter"
+        base = f'{fact["base"]} of {fact["length"]}' + (" · 3′ zone" if fact["in_3prime_zone"] else "")
+        rows.append(
+            f'<tr><td style="font-weight:600;color:{colour};">{fact["mutation"]}</td><td>{on}</td><td>{base}</td>'
+            f'<td style="text-align:right;font-weight:600;">{format_share(fact["share"])}</td>'
+            f'<td style="text-align:right;">{fact["reads"]:,}</td></tr>'
+        )
+    if rows:
+        table = (
+            '<table class="ab-table"><thead><tr><th>Mutation</th><th>On</th><th>Base</th>'
+            f'<th style="text-align:right;">Share, {month_label}</th><th style="text-align:right;">Reads</th>'
+            f'</tr></thead><tbody>{"".join(rows)}</tbody></table>'
+        )
+    else:
+        table = (f'<p style="margin:0;font-size:13px;color:#666;">No position where '
+                 f'{format_share(detect_threshold)} of the reads differ from a piece in {month_label}.</p>')
+
+    # the listed mutations that got no pin, named in one line each kind
+    quiet = [f for f in facts if f["position"] not in pinned]
+    carried = [f'{f["mutation"]} ({format_share(f["share"])})' for f in quiet
+               if f["matched"] and f["share"] >= detect_threshold]
+    under = [f["mutation"] for f in quiet if not (f["matched"] and f["share"] >= detect_threshold)]
+    notes = []
+    if carried:
+        notes.append("Carried by the piece itself, no pin: " + ", ".join(carried))
+    if under:
+        notes.append(f"Under {format_share(detect_threshold)} in {month_label}, no pin: " + ", ".join(under))
+    notes_html = "".join(f'<p style="margin:8px 0 0;font-size:12px;color:#666;">{note}</p>' for note in notes)
+
+    html = f"""
+<style>
+.ab{{font-family:sans-serif;color:#1c2024;}}
+.ab-table{{border-collapse:collapse;width:100%;font-size:13px;}}
+.ab-table th{{text-align:left;padding:7px 12px;color:#666;font-weight:500;font-size:12px;border-bottom:1px solid #1c2024;}}
+.ab-table td{{padding:7px 12px;border-bottom:1px solid #e5e5e5;}}
+</style>
+<div class="ab">
   {table}
   {notes_html}
 </div>
 """
-    height = 262 + 20 * len(month_rows) + (48 + 34 * len(rows) if rows else 36) + 26 * len(notes)
-    return html, height
+    return html, (40 + 34 * len(rows) if rows else 30) + 26 * len(notes) + 10
 
 
 STATUS_RANK = {"OK": 0, "Watch": 1, "Compromised": 2}
@@ -930,6 +1161,43 @@ def months_with_reads_until_last(time_series):
     return [month for month in months if month <= with_reads[-1]] if with_reads else []
 
 
+# The share at which the data server is asked for mutations. It is fixed, so that
+# the "Show a pin from" setting never needs a new query: the page filters instead.
+LOOKUP_FLOOR = 0.01
+SETTING_DEFAULTS = {
+    "ppc_show_from": 1,
+    "ppc_red_above": 50,
+    "ppc_min_coverage": 1000,
+}
+# Not settings: the bases underlined at a primer's 3' end, and the share from
+# which the summary of a primer set (which has no assay blocks) says "Watch".
+THREE_PRIME_ZONE = 5
+PRIMER_SET_WATCH = 0.20
+
+
+def pooled_shares(entries, positions):
+    """
+    {mutation: share} from the data server's mutation list, for the mutations
+    at `positions`. The share is pooled over the selected site and dates.
+    An entry without a share counts as 1.0, so it is never filtered away unseen.
+    """
+    shares = {}
+    for entry in entries:
+        if entry.get("position") not in positions:
+            continue
+        name = f"{entry['mutationFrom']}{entry['position']}{entry['mutationTo']}"
+        share = entry.get("proportion")
+        if share is None and entry.get("coverage"):
+            share = entry.get("count", 0) / entry["coverage"]
+        shares[name] = 1.0 if share is None else share
+    return shares
+
+
+def mutations_reaching(shares, threshold):
+    """The mutations of pooled_shares whose pooled share is at least `threshold`, sorted."""
+    return sorted(name for name, share in shares.items() if share >= threshold)
+
+
 @st.cache_data(ttl=3600)
 def fetch_primer_mutations(location, positions_tuple, min_proportion=0.01,
                            date_from_str=None, date_to_str=None):
@@ -938,7 +1206,7 @@ def fetch_primer_mutations(location, positions_tuple, min_proportion=0.01,
     location=None means all sites. Only mutations whose share, pooled over the
     selected site and dates, is at least `min_proportion` are returned
     (LAPIS would otherwise apply its own default of 5%).
-    Returns a list of mutations, or None if LAPIS could not be queried.
+    Returns {mutation: pooled share}, or None if LAPIS could not be queried.
     """
     import logging
     logger = logging.getLogger(__name__)
@@ -960,12 +1228,7 @@ def fetch_primer_mutations(location, positions_tuple, min_proportion=0.01,
                     logger.error(f"fetch_primer_mutations HTTP {response.status}: {await response.text()}")
                     return None
                 data = await response.json()
-                positions = set(positions_tuple)
-                return [
-                    f"{entry['mutationFrom']}{entry['position']}{entry['mutationTo']}"
-                    for entry in data.get("data", [])
-                    if entry.get("position") in positions
-                ]
+                return pooled_shares(data.get("data", []), set(positions_tuple))
     try:
         return asyncio.run(_fetch())
     except Exception as e:
@@ -2056,70 +2319,85 @@ def app():
         </style>""",
         unsafe_allow_html=True,
     )
+    def reset_settings():
+        for key, value in SETTING_DEFAULTS.items():
+            st.session_state[key] = value
+
+    # the starting values live in the session state alone, so the reset button can set them
+    for key, value in SETTING_DEFAULTS.items():
+        st.session_state.setdefault(key, value)
+
     with st.container(key="ppc_settings"):
-        st.markdown(
-            "**Assessment settings** "
-            "<span style='color:#888;font-size:0.85em;'>— change these to see how the "
-            "results shift; the wastewater data is not re-fetched</span>",
-            unsafe_allow_html=True,
-        )
-        s0, s1, s2, s3, s4 = st.columns(5)
+        head, reset = st.columns([5, 1])
+        with head:
+            st.markdown(
+                "**Settings** "
+                "<span style='color:#888;font-size:0.85em;'>· changing one redraws the page "
+                "from the data already loaded</span>",
+                unsafe_allow_html=True,
+            )
+        with reset:
+            st.button("Reset to defaults", on_click=reset_settings, key="ppc_reset_settings")
+        s0, s1, s2 = st.columns(3)
         with s0:
-            detect_threshold = st.select_slider(
-                "Detect mutations from (%)", options=[0.5, 1, 2, 5, 10], value=1,
-                key="ppc_detect_threshold",
-                help="Mutations are looked up only if their share, pooled over the selected "
-                     "site and dates, reaches this level. Below ~1% sequencing noise increases. "
-                     "LAPIS's own default would be 5%.",
+            detect_threshold = st.radio(
+                "Show a pin from (% of reads)", [1, 2, 5, 10],
+                horizontal=True, key="ppc_show_from",
+                help="A position gets a pin when at least this share of the reads differs from "
+                     "the primer or probe in the month shown. For a primer set: a mutation is "
+                     "listed when its share over the chosen dates reaches this level.",
             ) / 100
         with s1:
-            mismatch_threshold = st.slider(
-                "Flag mutations above (%)", 10, 90, 50, 5,
-                key="ppc_mismatch_threshold",
-                help="A mutation above this share of the virus counts against the primer/probe. "
-                     "Heatmap: judged month by month. Summary: most recent month.",
+            mismatch_threshold = st.number_input(
+                "Red above (% of reads)", min_value=1, max_value=99, step=5,
+                key="ppc_red_above",
+                help="A pin is red when more than this share of the reads differs from the primer "
+                     "or probe at that base, wherever on the piece the base lies. The heading "
+                     "counts such a base as differing.",
             ) / 100
         with s2:
-            watch_threshold = st.slider(
-                "Watch threshold (%)", 1, 50, 20, 1,
-                key="ppc_watch_threshold",
-                help="A minority mutation above this share (but below the flag threshold) "
-                     "is flagged early.",
-            ) / 100
-        with s3:
-            three_prime_n = st.slider(
-                "3′-end zone (bases)", 1, 10, 5, 1,
-                key="ppc_three_prime_n",
-                help="A primer mismatch within this many bases of the 3′ end counts as critical.",
-            )
-        with s4:
             min_coverage = st.number_input(
-                "Minimum coverage (reads)", min_value=0, value=1000, step=100,
+                "Minimum reads", min_value=1, step=100,
                 key="ppc_min_coverage",
-                help="Months or mutations with fewer reads are treated as unreliable.",
+                help="A month with fewer reads cannot be picked as the month shown, "
+                     "and a position with fewer reads gets a hollow pin.",
             )
-        if watch_threshold >= mismatch_threshold:
-            st.warning("Watch threshold should be below the flag threshold.")
+    three_prime_n = THREE_PRIME_ZONE
+    watch_threshold = PRIMER_SET_WATCH
 
     # ── Step 1: find mutations at primer positions ─────────────────────────────
     with st.spinner("Finding mutations at primer-probe positions..."):
-        mutations_list = fetch_primer_mutations(
-            location_filter, positions_tuple, detect_threshold, date_from_str, date_to_str
+        # always asked at LOOKUP_FLOOR; the "Show a pin from" setting filters on the page
+        pooled = fetch_primer_mutations(
+            location_filter, positions_tuple, LOOKUP_FLOOR, date_from_str, date_to_str
         )
 
-    if mutations_list is None:
+    if pooled is None:
         st.error("Could not query mutations from LAPIS. Please try again later.")
         return
+    mutations_list = mutations_reaching(pooled, LOOKUP_FLOOR)
     if not mutations_list:
         st.success(
-            f"✅ No mutations at primer-probe positions reach {detect_threshold:.1%} "
+            f"✅ No mutations at primer-probe positions reach {LOOKUP_FLOOR:.1%} "
+            "for the selected site and dates."
+        )
+        return
+
+    # a primer set has no month to pick: there the setting filters on the pooled share,
+    # as the lookup itself did before. A dPCR file keeps every listed mutation, and the
+    # assay blocks filter on the share in the month shown.
+    listed_from = LOOKUP_FLOOR if upload_kind == "dpcr" else max(detect_threshold, LOOKUP_FLOOR)
+    kept = set(mutations_reaching(pooled, listed_from))
+    if not kept:
+        st.success(
+            f"✅ No mutations at primer-probe positions reach {listed_from:.1%} "
             "for the selected site and dates."
         )
         return
 
     st.caption(
-        f"Found {len(mutations_list)} mutations at primer-probe positions "
-        f"(share ≥ {detect_threshold:.1%}, pooled over the selected site and dates)"
+        f"Found {len(kept)} mutations at primer-probe positions "
+        f"(share ≥ {listed_from:.1%}, pooled over the selected site and dates)"
     )
 
     # ── Step 2: fetch time series ──────────────────────────────────────────────
@@ -2131,6 +2409,11 @@ def app():
             date_to_str
         )
 
+    if not time_series:
+        st.warning("No time series data available for the selected period.")
+        return
+
+    time_series = {name: series for name, series in time_series.items() if name in kept}
     if not time_series:
         st.warning("No time series data available for the selected period.")
         return
@@ -2179,26 +2462,50 @@ def app():
                 f"one pin per position where at least {detect_threshold:.1%} of the reads differ "
                 f"from the primer or probe"
             )
-            st.markdown(ASSAY_BLOCK_LEGEND_HTML, unsafe_allow_html=True)
+            st.markdown(
+                assay_block_legend_html(detect_threshold, mismatch_threshold,
+                                        three_prime_n, min_coverage),
+                unsafe_allow_html=True,
+            )
             all_months = months_with_reads_until_last(time_series)
-            variant_texts = load_variant_texts(tuple(sorted(time_series)))
+            table_columns = []
             for assay in assays:
                 facts = assay_mutations(
                     assay, roles, time_series, shown_month, mismatch_threshold,
-                    watch_threshold, three_prime_n, min_coverage,
+                    three_prime_n, min_coverage,
                 )
-                positions = merge_by_position(
-                    facts, mismatch_threshold, watch_threshold, min_coverage
-                )
+                positions = merge_by_position(facts, mismatch_threshold, min_coverage)
                 history = assay_history(
                     assay, roles, time_series, all_months, mismatch_threshold,
-                    watch_threshold, three_prime_n, min_coverage,
+                    three_prime_n, min_coverage,
                 )
                 block_html, block_height = build_assay_block_html(
-                    assay, positions, facts, history, roles, reference, shown_month,
-                    three_prime_n, mismatch_threshold, detect_threshold, variant_texts,
+                    assay, positions, history, roles, reference, shown_month,
+                    three_prime_n, detect_threshold,
                 )
                 components.html(block_html, height=block_height, scrolling=True)
+                # the picture stays in view; the table behind it is folded away
+                with st.expander(f"{assay['name']} · the mutations behind the pins"):
+                    mutations_html, mutations_height = build_assay_table_html(
+                        positions, facts, shown_month, detect_threshold
+                    )
+                    components.html(mutations_html, height=mutations_height, scrolling=True)
+                table_columns.extend(
+                    {**pin, "assay": assay["name"]}
+                    for pin in positions if pin["differ"] >= detect_threshold
+                )
+
+            # which lineages carry what the pins show
+            if table_columns:
+                lineage_table_rows, recent_years = load_lineage_marks(
+                    tuple(tuple(column["mutations"]) for column in table_columns)
+                )
+                if lineage_table_rows:
+                    table_html, table_height = build_lineage_table_html(
+                        lineage_table_rows, table_columns, recent_years, shown_month
+                    )
+                    with st.expander("Lineages that carry these mutations"):
+                        components.html(table_html, height=table_height, scrolling=True)
 
     # the heatmap and the summary repeat what the assay blocks show (shares per month,
     # status, reads, position); they stay for primer sets, which have no assay blocks
